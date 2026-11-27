@@ -1,0 +1,289 @@
+:root {
+  color-scheme: dark;
+  --mk-bg: rgba(24, 26, 32, 0.92);
+  --mk-bg-soft: rgba(255, 255, 255, 0.08);
+  --mk-fg: #f2f3f5;
+  --mk-accent: #3b82f6;
+  --mk-danger: #ff453a;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: crosshair;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+.mk-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.mk-mode-pass {
+  cursor: default;
+}
+
+.mk-mode-select {
+  cursor: default;
+}
+
+/* 命中区域：仅在选取模式 / 序号工具下可点击 */
+[data-hit] {
+  pointer-events: none;
+}
+
+.mk-select [data-hit],
+.mk-tool-number [data-hit] {
+  pointer-events: all;
+}
+
+.mk-el.mk-selected [data-hit] {
+  pointer-events: all;
+}
+
+.mk-selected {
+  filter: drop-shadow(0 0 3px rgba(59, 130, 246, 0.9));
+}
+
+.mk-selected > * {
+  outline: none;
+}
+
+/* ------------------------------------------------------------ 工具栏 */
+
+.mk-toolbar {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--mk-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  color: var(--mk-fg);
+  cursor: grab;
+}
+
+.mk-toolbar.mk-dragging {
+  cursor: grabbing;
+}
+
+.mk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: min(1180px, 92vw);
+}
+
+.mk-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mk-tools {
+  flex-wrap: wrap;
+}
+
+.mk-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mk-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--mk-bg-soft);
+  color: var(--mk-fg);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+  white-space: nowrap;
+}
+
+.mk-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mk-btn:active {
+  transform: translateY(1px);
+}
+
+.mk-btn.active {
+  background: var(--mk-accent);
+  border-color: var(--mk-accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.mk-danger:hover {
+  background: var(--mk-danger);
+  border-color: var(--mk-danger);
+}
+
+.mk-mode-btn.active {
+  background: #34c759;
+  border-color: #34c759;
+}
+
+.mk-mode-btn[data-mode="pass"].active {
+  background: #ff9f0a;
+  border-color: #ff9f0a;
+}
+
+.mk-label {
+  font-size: 12px;
+  opacity: 0.75;
+  margin-right: 2px;
+}
+
+.mk-value {
+  font-size: 12px;
+  min-width: 20px;
+  text-align: center;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.mk-range {
+  width: 84px;
+  accent-color: var(--mk-accent);
+  cursor: pointer;
+}
+
+.mk-color {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mk-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.mk-swatch:hover {
+  transform: scale(1.15);
+}
+
+.mk-swatch.active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--mk-accent);
+}
+
+.mk-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.mk-check input {
+  accent-color: var(--mk-accent);
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------ 提示条 */
+
+.mk-hint {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgba(24, 26, 32, 0.82);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ 文字编辑 */
+
+.mk-editor {
+  position: fixed;
+  z-index: 30;
+  min-width: 320px;
+  min-height: 34px;
+  padding: 0;
+  margin: 0;
+  border: 1px dashed rgba(255, 255, 255, 0.75);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.25);
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.3;
+  font-family: inherit;
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  -webkit-text-fill-color: currentColor;
+}
+
+/* ------------------------------------------------------------ 选中态 */
+
+.mk-handle {
+  pointer-events: all;
+}
+
+.mk-badge {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+}
+
+.mk-badge.active {
+  background: rgba(10, 132, 255, 0.22);
+  border-color: rgba(10, 132, 255, 0.7);
+  color: #fff;
+  font-weight: 600;
+}

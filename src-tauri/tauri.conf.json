@@ -13,9 +13,14 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "markr",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "markr · 屏幕标注工具",
+        "width": 500,
+        "height": 660,
+        "minWidth": 500,
+        "minHeight": 660,
+        "resizable": false,
+        "center": true
       }
     ],
     "security": {

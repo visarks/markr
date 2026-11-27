@@ -1,12 +1,61 @@
 # markr
 
-基于 [Tauri v2](https://tauri.app) + Vite + TypeScript（vanilla-ts 模板）的跨平台桌面应用。
+基于 [Tauri v2](https://tauri.app) + Vite + TypeScript 的跨平台**屏幕标注工具**。
+覆盖全屏的透明标注层，支持画笔 / 箭头 / 直线 / 激光笔 / 文字 / 序号 / 椭圆 / 矩形，
+并提供标记、穿透、选取三种模式。
+
+## 功能
+
+### 三种模式
+
+| 模式 | 说明 |
+| --- | --- |
+| **标记模式** | 正常绘制标注，鼠标不会穿透到下层应用 |
+| **穿透模式** | 鼠标事件穿透到下层应用，可直接点击屏幕上的其他程序操作，同时保留标注层 |
+| **选取模式** | 选中已绘制的标注进行移动 / 缩放 / 改样式 / 删除 |
+
+### 标注工具
+
+- **画笔**：自由绘制曲线
+- **箭头** / **直线**：拖拽绘制
+- **激光笔**：与画笔一致，但笔迹会在 1 秒内逐渐淡出消失
+- **文字**：点击后输入文字，自动换行，带白色描边保证可读
+- **序号**：点击一次序号自增 1，自动生成「序号圆点 + 文本框 + 连接线」三件套；
+  序号圆点与文本框可分别任意拖动，连接线自动跟随
+- **椭圆**：按住 `Shift` 绘制正圆
+- **矩形**：按住 `Shift` 绘制正方形
+
+### 样式调整
+
+颜色、描边粗细、填充色与填充开关、字号、文字颜色，均可在工具栏实时调整。
+**当有标注被选中时，调整样式会直接作用于选中的标注**（而不是仅影响新绘制的标注）。
+
+### 选取模式下的操作
+
+- 选中单个标注后显示**虚线边框**（白色实线外框 + 蓝色虚线内框）与 **8 个缩放手柄**
+- 拖拽手柄可自由缩放：图形按比例缩放，文字按高度缩放字号并重新换行
+- 拖拽标注本体可移动位置
+- 方向键微调：一次 1 像素，按住 `⌘`（macOS）/ `Ctrl`（其他平台）或 `Shift` 一次 10 像素
+- `Delete` / `Backspace` 删除选中的标注
+- `⌘Z` / `Ctrl+Z` 撤销
+
+### 全局快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `⌘⇧M` | 打开 / 关闭标注层 |
+| `⌘⇧P` | 切换穿透模式 |
+| `⌘⇧S` | 切换选取模式 |
+| `⌘⇧D` | 切换标记模式 |
+| `Esc` | 退出标注（穿透模式下由系统级快捷键接管） |
+
+标注层会显示在**鼠标当前所在的显示器**上；退出标注后回到主控制面板。
 
 ## 环境要求
 
-- Rust（stable，建议 1.77+）
+- Rust（stable，建议 1.85+）
 - Node.js 18+
-- 系统依赖：macOS 需 Xcode Command Line Tools；Linux 需 `webkit2gtk-4.1`、`libayatana-appindicator3` 等
+- macOS 需 Xcode Command Line Tools；Linux 需 `webkit2gtk-4.1`、`libayatana-appindicator3` 等
 
 ## 常用命令
 
@@ -14,8 +63,8 @@
 npm install            # 安装前端依赖
 npm run tauri dev      # 开发模式（热重载）
 npm run tauri build    # 打包桌面应用
-npm run tauri android dev   # Android 开发
-npm run tauri ios dev       # iOS 开发
+npm run tauri android dev
+npm run tauri ios dev
 
 npm run dev            # 仅启动 Vite 前端服务
 npm run build          # 仅构建前端
@@ -25,37 +74,30 @@ npm run build          # 仅构建前端
 
 ```
 markr/
-├── index.html            # 前端入口
-├── src/                  # 前端源码（main.ts / styles.css / assets）
+├── index.html            # 主控制面板入口
+├── overlay.html          # 全屏标注层入口
+├── src/
+│   ├── main.ts           # 主控制面板逻辑
+│   ├── styles.css        # 主控制面板样式
+│   └── overlay/
+│       ├── engine.ts     # 标注引擎：渲染、交互、元素增删改
+│       ├── toolbar.ts    # 浮动工具栏
+│       ├── types.ts      # 数据模型
+│       └── overlay.css   # 标注层样式
 ├── src-tauri/
-│   ├── src/              # Rust 后端（lib.rs 命令与插件、main.rs 入口）
+│   ├── src/lib.rs        # 全局快捷键、覆盖层窗口、穿透模式、设置同步
 │   ├── capabilities/     # 权限配置
-│   ├── icons/            # 应用图标
-│   ├── Cargo.toml        # Rust 依赖
 │   └── tauri.conf.json   # 应用与打包配置
-└── vite.config.ts        # Vite 配置（固定端口 1420）
+└── vite.config.ts        # Vite 多页面配置（main + overlay）
 ```
 
-## 添加 Rust 命令
+## 实现要点
 
-在 `src-tauri/src/lib.rs` 中定义命令并注册：
-
-```rust
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}!", name)
-}
-
-// .invoke_handler(tauri::generate_handler![greet])
-```
-
-前端通过 `@tauri-apps/api/core` 调用：
-
-```ts
-import { invoke } from "@tauri-apps/api/core";
-const msg = await invoke<string>("greet", { name: "markr" });
-```
-
-## 推荐 IDE
-
-- VS Code + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + rust-analyzer
+- **覆盖层窗口**：运行时用 `WebviewWindowBuilder` 创建透明、无边框、置顶的窗口，
+  按 `available_monitors()` 与光标位置（`mouse_position`）定位到目标显示器。
+- **鼠标穿透**：`WebviewWindow::set_ignore_cursor_events(true)`，
+  进入穿透模式时开启，退出时关闭。
+- **Esc 冲突**：绘制 / 选取模式由网页层处理 `Esc`（避免与文字输入冲突），
+  只有在穿透模式（窗口无键盘焦点）时才动态注册系统级 `Esc` 全局快捷键。
+- **文字编辑**：使用绝对定位的 `<textarea>` 覆盖层编辑，提交后转为 SVG `<text>`，
+  换行借助 Canvas `measureText` 精确测量。

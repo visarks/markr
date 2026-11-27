@@ -1,0 +1,1205 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  DEFAULT_STYLE,
+  type MarkEl,
+  type Mode,
+  type Pt,
+  type Style,
+  type Tool,
+} from "./types";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const FONT_STACK =
+  '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif';
+const TEXT_BOX_WIDTH = 320;
+const LASER_LIFETIME = 1000;
+
+type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+interface BBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+const HANDLE_CURSOR: Record<Handle, string> = {
+  nw: "nwse-resize",
+  n: "ns-resize",
+  ne: "nesw-resize",
+  e: "ew-resize",
+  se: "nwse-resize",
+  s: "ns-resize",
+  sw: "nesw-resize",
+  w: "ew-resize",
+};
+
+type DragState =
+  | null
+  | { kind: "draw"; el: MarkEl }
+  | { kind: "move"; el: MarkEl; ox: number; oy: number }
+  | { kind: "part"; el: MarkEl; part: "badge" | "label"; ox: number; oy: number }
+  | { kind: "resize"; el: MarkEl; handle: Handle; box: BBox };
+
+interface LaserStroke {
+  pts: Pt[];
+  born: number;
+}
+
+function svg<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number> = {},
+): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+function uid(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+export interface EngineHooks {
+  onChange?: () => void;
+  onModeChange?: (mode: Mode) => void;
+  onToolChange?: (tool: Tool) => void;
+  onStyleChange?: (style: Style) => void;
+  onSeqChange?: (seq: number) => void;
+  onSelect?: (el: MarkEl | null) => void;
+}
+
+/**
+ * 标注引擎：负责 SVG 场景渲染、指针交互、元素增删改、键盘快捷键。
+ */
+export class Engine {
+  readonly root: HTMLElement;
+  readonly svg: SVGSVGElement;
+  private scene: SVGGElement;
+  private laserLayer: SVGGElement;
+  private selectionLayer: SVGGElement;
+
+  els: MarkEl[] = [];
+  mode: Mode = "draw";
+  tool: Tool = "pen";
+  style: Style = { ...DEFAULT_STYLE };
+  selectedId: string | null = null;
+
+  private seq = 0;
+  private drag: DragState = null;
+  private lasers: LaserStroke[] = [];
+  private undoStack: string[] = [];
+  private nodes = new Map<string, SVGGElement>();
+  private editor: HTMLTextAreaElement | null = null;
+  private editing: { el: MarkEl; part: "text" | "label" } | null = null;
+  private measureCtx: CanvasRenderingContext2D;
+  private raf = 0;
+  private hooks: EngineHooks;
+
+  constructor(root: HTMLElement, hooks: EngineHooks = {}) {
+    this.root = root;
+    this.hooks = hooks;
+
+    this.svg = svg("svg", { width: "100%", height: "100%" });
+    this.syncClass();
+    this.scene = svg("g", { class: "mk-scene" });
+    this.laserLayer = svg("g", { class: "mk-lasers" });
+    this.selectionLayer = svg("g", { class: "mk-selection" });
+    this.svg.appendChild(this.laserLayer);
+    this.svg.appendChild(this.scene);
+    this.svg.appendChild(this.selectionLayer);
+    root.appendChild(this.svg);
+
+    const c = document.createElement("canvas");
+    this.measureCtx = c.getContext("2d") as CanvasRenderingContext2D;
+
+    this.bindPointer();
+    this.bindKeyboard();
+    this.loop();
+  }
+
+  // ------------------------------------------------------------ 样式与状态
+
+  setMode(mode: Mode) {
+    const changed = this.mode !== mode;
+    this.mode = mode;
+    this.syncClass();
+    if (changed && mode !== "select") this.select(null);
+    this.hooks.onModeChange?.(mode);
+  }
+
+  /** 同步画布的 class，供 CSS 控制不同模式下的交互行为 */
+  private syncClass() {
+    this.svg.setAttribute(
+      "class",
+      [
+        "mk-canvas",
+        `mk-mode-${this.mode}`,
+        this.mode === "select" ? "mk-select" : "",
+        this.tool === "number" ? "mk-tool-number" : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  setTool(tool: Tool) {
+    this.tool = tool;
+    this.syncClass();
+    this.hooks.onToolChange?.(tool);
+  }
+
+  setStyle(patch: Partial<Style>) {
+    this.style = { ...this.style, ...patch };
+    this.hooks.onStyleChange?.(this.style);
+  }
+
+  // ------------------------------------------------------------ 渲染
+
+  private render() {
+    this.scene.replaceChildren();
+    this.nodes.clear();
+    for (const el of this.els) {
+      const node = this.buildNode(el);
+      this.nodes.set(el.id, node);
+      this.scene.appendChild(node);
+    }
+    this.applySelection();
+    this.renderSelection();
+    this.hooks.onChange?.();
+  }
+
+  private syncNode(el: MarkEl) {
+    const old = this.nodes.get(el.id);
+    if (!old) return this.render();
+    const node = this.buildNode(el);
+    old.replaceWith(node);
+    this.nodes.set(el.id, node);
+    this.applySelection();
+    this.renderSelection();
+    this.hooks.onChange?.();
+  }
+
+  private applySelection() {
+    for (const [id, node] of this.nodes) {
+      node.classList.toggle("mk-selected", id === this.selectedId);
+    }
+  }
+
+  private buildNode(el: MarkEl): SVGGElement {
+    const g = svg("g", { "data-id": el.id, class: "mk-el" });
+
+    switch (el.type) {
+      case "pen":
+      case "laser": {
+        g.appendChild(
+          svg("path", {
+            d: pathOf(el.pts ?? []),
+            fill: "none",
+            stroke: el.stroke,
+            "stroke-width": el.width,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          }),
+        );
+        g.appendChild(this.hitStroke(pathOf(el.pts ?? []), 16));
+        break;
+      }
+      case "line": {
+        g.appendChild(
+          svg("line", {
+            x1: el.x1,
+            y1: el.y1,
+            x2: el.x2,
+            y2: el.y2,
+            stroke: el.stroke,
+            "stroke-width": el.width,
+            "stroke-linecap": "round",
+          }),
+        );
+        g.appendChild(
+          this.hitStroke(
+            `M ${el.x1} ${el.y1} L ${el.x2} ${el.y2}`,
+            16,
+          ),
+        );
+        break;
+      }
+      case "arrow": {
+        g.appendChild(
+          svg("line", {
+            x1: el.x1,
+            y1: el.y1,
+            x2: el.x2,
+            y2: el.y2,
+            stroke: el.stroke,
+            "stroke-width": el.width,
+            "stroke-linecap": "round",
+          }),
+        );
+        g.appendChild(this.arrowHead(el));
+        g.appendChild(
+          this.hitStroke(
+            `M ${el.x1} ${el.y1} L ${el.x2} ${el.y2}`,
+            16,
+          ),
+        );
+        break;
+      }
+      case "rect": {
+        const x = Math.min(el.x1, el.x2);
+        const y = Math.min(el.y1, el.y2);
+        const w = Math.abs(el.x2 - el.x1);
+        const h = Math.abs(el.y2 - el.y1);
+        g.appendChild(
+          svg("rect", {
+            x,
+            y,
+            width: w,
+            height: h,
+            rx: 2,
+            stroke: el.stroke,
+            "stroke-width": el.width,
+            fill: el.fill ?? "none",
+            "fill-opacity": el.fill ? 0.35 : 1,
+            "stroke-linejoin": "round",
+          }),
+        );
+        g.appendChild(
+          svg("rect", {
+            x,
+            y,
+            width: w,
+            height: h,
+            fill: "transparent",
+            stroke: "transparent",
+            "stroke-width": 16,
+            "data-hit": "1",
+          }),
+        );
+        break;
+      }
+      case "ellipse": {
+        const cx = (el.x1 + el.x2) / 2;
+        const cy = (el.y1 + el.y2) / 2;
+        const rx = Math.abs(el.x2 - el.x1) / 2;
+        const ry = Math.abs(el.y2 - el.y1) / 2;
+        g.appendChild(
+          svg("ellipse", {
+            cx,
+            cy,
+            rx,
+            ry,
+            stroke: el.stroke,
+            "stroke-width": el.width,
+            fill: el.fill ?? "none",
+            "fill-opacity": el.fill ? 0.35 : 1,
+          }),
+        );
+        g.appendChild(
+          svg("ellipse", {
+            cx,
+            cy,
+            rx,
+            ry,
+            fill: "transparent",
+            stroke: "transparent",
+            "stroke-width": 16,
+            "data-hit": "1",
+          }),
+        );
+        break;
+      }
+      case "text": {
+        g.appendChild(this.textNode(el, el.x1, el.y1, el.text ?? ""));
+        g.appendChild(
+          svg("rect", {
+            x: el.x1 - 4,
+            y: el.y1 - 4,
+            width: this.textWidth(el) + 8,
+            height: this.textHeight(el) + 8,
+            fill: "transparent",
+            "data-hit": "1",
+          }),
+        );
+        break;
+      }
+      case "number": {
+        const r = Math.max(12, el.fontSize * 0.62);
+        const badge = svg("g", { "data-part": "badge" });
+        badge.appendChild(
+          svg("circle", {
+            cx: el.x1,
+            cy: el.y1,
+            r,
+            fill: el.stroke,
+            stroke: "#ffffff",
+            "stroke-width": 2,
+          }),
+        );
+        const badgeText = svg("text", {
+          x: el.x1,
+          y: el.y1,
+          fill: "#ffffff",
+          "font-size": r * 1.05,
+          "font-family": FONT_STACK,
+          "font-weight": "700",
+          "text-anchor": "middle",
+          "dominant-baseline": "central",
+        });
+        badgeText.textContent = String(el.num ?? 1);
+        badge.appendChild(badgeText);
+        const label = svg("g", { "data-part": "label" });
+        label.appendChild(this.textNode(el, el.x2, el.y2, el.text ?? ""));
+
+        // 连接线：序号圆点 → 文本框
+        const h = this.textHeight(el);
+        const targetY = el.y2 + h / 2;
+        const ang = Math.atan2(targetY - el.y1, el.x2 - el.x1);
+        const sx = el.x1 + Math.cos(ang) * (r + 2);
+        const sy = el.y1 + Math.sin(ang) * (r + 2);
+        const connector = svg("line", {
+          x1: sx,
+          y1: sy,
+          x2: el.x2,
+          y2: targetY,
+          stroke: el.stroke,
+          "stroke-width": Math.max(1.5, el.width * 0.6),
+          "stroke-dasharray": "6 4",
+        });
+
+        g.appendChild(connector);
+        g.appendChild(badge);
+        g.appendChild(label);
+        // 命中区域（放在最后以便点击到圆点与文本框）
+        const badgeHit = svg("circle", {
+          cx: el.x1,
+          cy: el.y1,
+          r: r + 8,
+          fill: "transparent",
+          stroke: "transparent",
+          "data-hit": "1",
+          "data-part": "badge",
+        });
+        const labelHit = svg("rect", {
+          x: el.x2 - 6,
+          y: el.y2 - 6,
+          width: this.textWidth(el) + 12,
+          height: h + 12,
+          fill: "transparent",
+          stroke: "transparent",
+          "data-hit": "1",
+          "data-part": "label",
+        });
+        g.appendChild(badgeHit);
+        g.appendChild(labelHit);
+        break;
+      }
+    }
+    return g;
+  }
+
+  private textNode(el: MarkEl, x: number, y: number, text: string): SVGTextElement {
+    const t = svg("text", {
+      x,
+      y,
+      fill: el.fontColor,
+      "font-size": el.fontSize,
+      "font-family": FONT_STACK,
+      "font-weight": "600",
+      "dominant-baseline": "hanging",
+      stroke: "#ffffff",
+      "stroke-width": Math.max(2, el.width),
+      "paint-order": "stroke fill",
+      "stroke-linejoin": "round",
+    });
+    const lines =
+      el.lines ?? this.wrap(text, el.fontSize, el.wrapW ?? TEXT_BOX_WIDTH);
+    lines.forEach((line, i) => {
+      const span = svg("tspan", { x, dy: i === 0 ? 0 : el.fontSize * 1.3 });
+      span.textContent = line.length ? line : " ";
+      t.appendChild(span);
+    });
+    return t;
+  }
+
+  private hitStroke(d: string, w: number): SVGPathElement {
+    return svg("path", {
+      d,
+      fill: "none",
+      stroke: "transparent",
+      "stroke-width": w,
+      "data-hit": "1",
+    });
+  }
+
+  private arrowHead(el: MarkEl): SVGPolygonElement {
+    const ang = Math.atan2(el.y2 - el.y1, el.x2 - el.x1);
+    const size = Math.max(10, el.width * 3.2);
+    const spread = 0.42;
+    const p1 = [
+      el.x2,
+      el.y2,
+      el.x2 - size * Math.cos(ang - spread),
+      el.y2 - size * Math.sin(ang - spread),
+      el.x2 - size * Math.cos(ang + spread),
+      el.y2 - size * Math.sin(ang + spread),
+    ];
+    return svg("polygon", { points: p1.join(" "), fill: el.stroke });
+  }
+
+  private textHeight(el: MarkEl): number {
+    const lines =
+      el.lines ??
+      this.wrap(el.text ?? "", el.fontSize, el.wrapW ?? TEXT_BOX_WIDTH);
+    return Math.max(1, lines.length) * el.fontSize * 1.3;
+  }
+
+  /** 文本实际占用宽度（用于命中区域计算） */
+  private textWidth(el: MarkEl): number {
+    const ctx = this.measureCtx;
+    ctx.font = `${el.fontSize}px ${FONT_STACK}`;
+    const lines =
+      el.lines ??
+      this.wrap(el.text ?? "", el.fontSize, el.wrapW ?? TEXT_BOX_WIDTH);
+    let max = 0;
+    for (const line of lines) max = Math.max(max, ctx.measureText(line).width);
+    return Math.max(24, max);
+  }
+
+  private wrap(text: string, fontSize: number, maxWidth: number): string[] {
+    const ctx = this.measureCtx;
+    ctx.font = `${fontSize}px ${FONT_STACK}`;
+    const out: string[] = [];
+    for (const para of text.split("\n")) {
+      if (para === "") {
+        out.push("");
+        continue;
+      }
+      const tokens = para.match(/[一-龥]|[^\s一-龥]+|\s+/g) ?? [para];
+      let line = "";
+      for (const tk of tokens) {
+        const test = line + tk;
+        if (line && ctx.measureText(test).width > maxWidth) {
+          out.push(line.replace(/\s+$/, ""));
+          line = tk.replace(/^\s+/, "");
+        } else {
+          line = test;
+        }
+      }
+      out.push(line);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------ 指针交互
+
+  private bindPointer() {
+    this.svg.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    this.svg.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    this.svg.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    this.svg.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    this.svg.addEventListener("dblclick", (e) => e.preventDefault());
+    this.svg.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
+  private localPoint(e: PointerEvent): Pt {
+    const r = this.svg.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() };
+  }
+
+  private hitInfo(e: PointerEvent): { el: MarkEl; part?: string } | null {
+    const target = e.target as Element | null;
+    if (!target) return null;
+    const g = target.closest("[data-id]") as SVGGElement | null;
+    if (!g) return null;
+    const el = this.els.find((x) => x.id === g.getAttribute("data-id"));
+    if (!el) return null;
+    const partEl = target.closest("[data-part]") as Element | null;
+    const part = partEl?.getAttribute("data-part") ?? undefined;
+    return { el, part };
+  }
+
+  private onPointerDown(e: PointerEvent) {
+    if (this.mode === "pass") return;
+    if (this.editing) this.commitEdit();
+
+    const pt = this.localPoint(e);
+    try {
+      this.svg.setPointerCapture(e.pointerId);
+    } catch {
+      /* 某些环境下无法捕获指针，忽略 */
+    }
+
+    if (this.mode === "select") {
+      // 缩放手柄优先处理
+      const handleEl = (e.target as Element | null)?.closest?.(
+        "[data-handle]",
+      ) as SVGElement | null;
+      if (handleEl && this.selected) {
+        const handle = handleEl.getAttribute("data-handle") as Handle;
+        this.pushUndo();
+        this.drag = {
+          kind: "resize",
+          el: this.selected,
+          handle,
+          box: this.bboxOf(this.selected),
+        };
+        return;
+      }
+
+      const hit = this.hitInfo(e);
+      if (!hit) {
+        this.select(null);
+        this.drag = null;
+        return;
+      }
+      this.select(hit.el.id);
+      if (hit.el.type === "number" && hit.part) {
+        this.drag = {
+          kind: "part",
+          el: hit.el,
+          part: hit.part as "badge" | "label",
+          ox: pt.x,
+          oy: pt.y,
+        };
+      } else {
+        this.drag = { kind: "move", el: hit.el, ox: pt.x, oy: pt.y };
+      }
+      this.pushUndo();
+      return;
+    }
+
+    // 绘制模式
+    if (this.tool === "text") {
+      this.createText(pt);
+      return;
+    }
+    if (this.tool === "number") {
+      const hit = this.hitInfo(e);
+      if (hit && hit.el.type === "number" && hit.part) {
+        this.select(hit.el.id);
+        this.drag = {
+          kind: "part",
+          el: hit.el,
+          part: hit.part as "badge" | "label",
+          ox: pt.x,
+          oy: pt.y,
+        };
+        this.pushUndo();
+        return;
+      }
+      this.createNumber(pt);
+      return;
+    }
+
+    const el = this.createEl(this.tool, pt);
+    if (this.tool === "laser") {
+      this.lasers.push({ pts: [pt], born: performance.now() });
+      el.pts = [pt];
+    }
+    this.els.push(el);
+    this.drag = { kind: "draw", el };
+    this.pushUndo();
+    this.syncNode(el);
+  }
+
+  private onPointerMove(e: PointerEvent) {
+    const pt = this.localPoint(e);
+    const d = this.drag;
+    if (!d) return;
+
+    if (d.kind === "draw") {
+      const el = d.el;
+      if (el.type === "pen" || el.type === "laser") {
+        const pts = el.pts ?? [];
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 1.2) {
+          pts.push(pt);
+          el.pts = pts;
+          if (el.type === "laser") {
+            const laser = this.lasers[this.lasers.length - 1];
+            if (laser) laser.pts = pts;
+          }
+        }
+      } else {
+        el.x2 = pt.x;
+        el.y2 = pt.y;
+        if (e.shiftKey) {
+          if (el.type === "rect") this.snapSquare(el);
+          else if (el.type === "ellipse") this.snapCircle(el);
+        }
+      }
+      this.syncNode(el);
+      return;
+    }
+
+    if (d.kind === "move") {
+      const dx = pt.x - d.ox;
+      const dy = pt.y - d.oy;
+      d.ox = pt.x;
+      d.oy = pt.y;
+      this.translate(d.el, dx, dy);
+      this.syncNode(d.el);
+      return;
+    }
+
+    if (d.kind === "resize") {
+      const nb = this.resizedBox(d.box, d.handle, pt.x, pt.y);
+      this.applyBox(d.el, d.box, nb, d.handle);
+      this.syncNode(d.el);
+      return;
+    }
+
+    if (d.kind === "part") {
+      const el = d.el;
+      const dx = pt.x - d.ox;
+      const dy = pt.y - d.oy;
+      d.ox = pt.x;
+      d.oy = pt.y;
+      if (d.part === "badge") {
+        el.x1 += dx;
+        el.y1 += dy;
+      } else {
+        el.x2 += dx;
+        el.y2 += dy;
+      }
+      this.syncNode(el);
+    }
+  }
+
+  private onPointerUp(e: PointerEvent) {
+    const d = this.drag;
+    this.drag = null;
+    try {
+      this.svg.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    if (!d) return;
+    if (d.kind === "draw") {
+      const el = d.el;
+      if (el.type === "pen" || el.type === "laser") {
+        const pts = el.pts ?? [];
+        if (pts.length < 2) {
+          this.els = this.els.filter((x) => x.id !== el.id);
+        }
+      } else if (Math.hypot(el.x2 - el.x1, el.y2 - el.y1) < 3) {
+        this.els = this.els.filter((x) => x.id !== el.id);
+      }
+      if (el.type === "laser") {
+        this.els = this.els.filter((x) => x.id !== el.id);
+      }
+      this.render();
+    }
+  }
+
+  private snapSquare(el: MarkEl) {
+    const side = Math.max(Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1));
+    el.x2 = el.x1 + (el.x2 < el.x1 ? -side : side);
+    el.y2 = el.y1 + (el.y2 < el.y1 ? -side : side);
+  }
+
+  private snapCircle(el: MarkEl) {
+    const r = Math.max(Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1)) / 2;
+    const cx = (el.x1 + el.x2) / 2;
+    const cy = (el.y1 + el.y2) / 2;
+    el.x1 = cx - r;
+    el.y1 = cy - r;
+    el.x2 = cx + r;
+    el.y2 = cy + r;
+  }
+
+  private translate(el: MarkEl, dx: number, dy: number) {
+    el.x1 += dx;
+    el.y1 += dy;
+    el.x2 += dx;
+    el.y2 += dy;
+    if (el.pts) {
+      for (const p of el.pts) {
+        p.x += dx;
+        p.y += dy;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ 选中框
+
+  /** 元素的包围盒 */
+  private bboxOf(el: MarkEl): BBox {
+    switch (el.type) {
+      case "pen":
+      case "laser": {
+        const pts = el.pts ?? [];
+        if (!pts.length) return { x: el.x1, y: el.y1, w: 0, h: 0 };
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const p of pts) {
+          minX = Math.min(minX, p.x);
+          minY = Math.min(minY, p.y);
+          maxX = Math.max(maxX, p.x);
+          maxY = Math.max(maxY, p.y);
+        }
+        return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+      }
+      case "text": {
+        return {
+          x: el.x1,
+          y: el.y1,
+          w: this.textWidth(el),
+          h: this.textHeight(el),
+        };
+      }
+      case "number": {
+        const r = Math.max(12, el.fontSize * 0.62);
+        const lw = this.textWidth(el);
+        const lh = this.textHeight(el);
+        const minX = Math.min(el.x1 - r, el.x2);
+        const minY = Math.min(el.y1 - r, el.y2);
+        const maxX = Math.max(el.x1 + r, el.x2 + lw);
+        const maxY = Math.max(el.y1 + r, el.y2 + lh);
+        return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+      }
+      default: {
+        return {
+          x: Math.min(el.x1, el.x2),
+          y: Math.min(el.y1, el.y2),
+          w: Math.abs(el.x2 - el.x1),
+          h: Math.abs(el.y2 - el.y1),
+        };
+      }
+    }
+  }
+
+  /** 拖拽手柄后新的包围盒 */
+  private resizedBox(b: BBox, handle: Handle, px: number, py: number): BBox {
+    let x = b.x;
+    let y = b.y;
+    let w = b.w;
+    let h = b.h;
+    if (handle.includes("w")) {
+      const nx = Math.min(px, b.x + b.w - 4);
+      x = nx;
+      w = b.x + b.w - nx;
+    }
+    if (handle.includes("e")) {
+      w = Math.max(4, px - b.x);
+    }
+    if (handle.includes("n")) {
+      const ny = Math.min(py, b.y + b.h - 4);
+      y = ny;
+      h = b.y + b.h - ny;
+    }
+    if (handle.includes("s")) {
+      h = Math.max(4, py - b.y);
+    }
+    return { x, y, w, h };
+  }
+
+  /** 将元素从旧包围盒缩放到新包围盒 */
+  private applyBox(el: MarkEl, box: BBox, nb: BBox, handle: Handle) {
+    const sx = box.w <= 0.5 ? 1 : nb.w / box.w;
+    const sy = box.h <= 0.5 ? 1 : nb.h / box.h;
+
+    if (el.type === "text") {
+      // 文字以左上角为锚点：只移动被拖动的那一侧
+      el.x1 = handle.includes("w") ? nb.x : box.x;
+      el.y1 = handle.includes("n") ? nb.y : box.y;
+      el.fontSize = Math.max(8, Math.round(el.fontSize * sy));
+      el.wrapW = Math.max(40, nb.w);
+      el.lines = this.wrap(el.text ?? "", el.fontSize, el.wrapW);
+      return;
+    }
+
+    const map = (px: number, py: number) => ({
+      x: nb.x + (px - box.x) * sx,
+      y: nb.y + (py - box.y) * sy,
+    });
+
+    const p1 = map(el.x1, el.y1);
+    const p2 = map(el.x2, el.y2);
+    el.x1 = p1.x;
+    el.y1 = p1.y;
+    el.x2 = p2.x;
+    el.y2 = p2.y;
+    if (el.pts) {
+      for (const pt of el.pts) {
+        const p = map(pt.x, pt.y);
+        pt.x = p.x;
+        pt.y = p.y;
+      }
+    }
+    if (el.type === "number") {
+      el.fontSize = Math.max(8, Math.round(el.fontSize * Math.min(sx, sy)));
+      el.lines = this.wrap(
+        el.text ?? "",
+        el.fontSize,
+        el.wrapW ?? TEXT_BOX_WIDTH,
+      );
+    }
+  }
+
+  /** 绘制选中态：虚线边框 + 缩放手柄 */
+  private renderSelection() {
+    this.selectionLayer.replaceChildren();
+    const el = this.selected;
+    if (!el || this.mode !== "select") return;
+
+    const box = this.bboxOf(el);
+    const pad = 7;
+    const x = box.x - pad;
+    const y = box.y - pad;
+    const w = box.w + pad * 2;
+    const h = box.h + pad * 2;
+
+    // 白色实线外框，保证在浅色背景上也清晰可见
+    this.selectionLayer.appendChild(
+      svg("rect", {
+        x,
+        y,
+        width: w,
+        height: h,
+        fill: "none",
+        stroke: "rgba(255,255,255,0.9)",
+        "stroke-width": 1,
+        "pointer-events": "none",
+      }),
+    );
+    // 蓝色虚线内框
+    this.selectionLayer.appendChild(
+      svg("rect", {
+        x,
+        y,
+        width: w,
+        height: h,
+        fill: "none",
+        stroke: "#0a84ff",
+        "stroke-width": 1.6,
+        "stroke-dasharray": "6 4",
+        "pointer-events": "none",
+      }),
+    );
+
+    for (const handle of HANDLES) {
+      const p = handlePoint(x, y, w, h, handle);
+      this.selectionLayer.appendChild(
+        svg("rect", {
+          x: p.x - 5,
+          y: p.y - 5,
+          width: 10,
+          height: 10,
+          rx: 2,
+          fill: "#ffffff",
+          stroke: "#0a84ff",
+          "stroke-width": 1.6,
+          "data-handle": handle,
+          class: "mk-handle",
+          style: `cursor:${HANDLE_CURSOR[handle]}`,
+        }),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ 创建元素
+
+  private createEl(tool: Tool, pt: Pt): MarkEl {
+    return {
+      id: uid(),
+      type: tool,
+      x1: pt.x,
+      y1: pt.y,
+      x2: pt.x,
+      y2: pt.y,
+      pts: tool === "pen" || tool === "laser" ? [pt] : undefined,
+      stroke: this.style.color,
+      width: this.style.width,
+      fill: this.style.fill,
+      fontSize: this.style.fontSize,
+      fontColor: this.style.fontColor,
+    };
+  }
+
+  private createText(pt: Pt) {
+    this.pushUndo();
+    const el = this.createEl("text", pt);
+    this.els.push(el);
+    this.render();
+    this.startEdit(el, "text");
+  }
+
+  private createNumber(pt: Pt) {
+    this.pushUndo();
+    this.seq += 1;
+    const el = this.createEl("number", pt);
+    el.num = this.seq;
+    el.x2 = pt.x + 140;
+    el.y2 = pt.y - 14;
+    this.els.push(el);
+    this.render();
+    this.hooks.onSeqChange?.(this.seq);
+    this.startEdit(el, "label");
+  }
+
+  // ------------------------------------------------------------ 文字编辑
+
+  private startEdit(el: MarkEl, part: "text" | "label") {
+    this.commitEdit();
+    const ta = document.createElement("textarea");
+    ta.className = "mk-editor";
+    ta.spellcheck = false;
+    const x = part === "text" ? el.x1 : el.x2;
+    const y = part === "text" ? el.y1 : el.y2;
+    ta.style.left = `${x}px`;
+    ta.style.top = `${y}px`;
+    ta.style.fontSize = `${el.fontSize}px`;
+    ta.style.color = el.fontColor;
+    ta.value = el.text ?? "";
+    this.root.appendChild(ta);
+    this.editor = ta;
+    this.editing = { el, part };
+
+    ta.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        this.commitEdit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.cancelEdit();
+      }
+    });
+    ta.addEventListener("blur", () => this.commitEdit());
+    ta.addEventListener("input", () => {
+      ta.style.height = "auto";
+      ta.style.height = `${ta.scrollHeight}px`;
+    });
+    ta.focus();
+    ta.select();
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }
+
+  private commitEdit() {
+    const editing = this.editing;
+    const ta = this.editor;
+    if (!editing || !ta) return;
+    this.editing = null;
+    this.editor = null;
+    const text = ta.value.trim();
+    ta.remove();
+    if (text) {
+      editing.el.text = text;
+      editing.el.lines = this.wrap(
+        text,
+        editing.el.fontSize,
+        editing.el.wrapW ?? TEXT_BOX_WIDTH,
+      );
+    } else {
+      this.els = this.els.filter((x) => x.id !== editing.el.id);
+    }
+    this.render();
+  }
+
+  private cancelEdit() {
+    const editing = this.editing;
+    const ta = this.editor;
+    if (!editing || !ta) return;
+    this.editing = null;
+    this.editor = null;
+    ta.remove();
+    this.els = this.els.filter((x) => x.id !== editing.el.id);
+    this.render();
+  }
+
+  /** 修改选中元素的样式（颜色、粗细、填充、字号等） */
+  applyStyleToSelected(patch: Partial<Style>) {
+    const el = this.selected;
+    if (!el) return;
+    if (patch.color !== undefined) {
+      if (el.type === "text") {
+        el.fontColor = patch.color;
+      } else {
+        el.stroke = patch.color;
+      }
+    }
+    if (patch.width !== undefined) el.width = patch.width;
+    if (patch.fill !== undefined) el.fill = patch.fill;
+    if (patch.fontSize !== undefined) el.fontSize = patch.fontSize;
+    if (patch.fontColor !== undefined) el.fontColor = patch.fontColor;
+    if (el.type === "text" || el.type === "number") {
+      el.lines = this.wrap(
+        el.text ?? "",
+        el.fontSize,
+        el.wrapW ?? TEXT_BOX_WIDTH,
+      );
+    }
+    this.syncNode(el);
+  }
+
+  // ------------------------------------------------------------ 选择与移动
+
+  select(id: string | null) {
+    this.selectedId = id;
+    this.applySelection();
+    this.renderSelection();
+    this.hooks.onSelect?.(this.selected);
+  }
+
+  get selected(): MarkEl | null {
+    return this.els.find((e) => e.id === this.selectedId) ?? null;
+  }
+
+  deleteSelected() {
+    if (!this.selectedId) return;
+    this.pushUndo();
+    this.els = this.els.filter((e) => e.id !== this.selectedId);
+    this.selectedId = null;
+    this.render();
+  }
+
+  // ------------------------------------------------------------ 撤销 / 清空
+
+  private pushUndo() {
+    this.undoStack.push(JSON.stringify(this.els));
+    if (this.undoStack.length > 100) this.undoStack.shift();
+  }
+
+  undo() {
+    const last = this.undoStack.pop();
+    if (!last) return;
+    this.els = JSON.parse(last) as MarkEl[];
+    this.selectedId = null;
+    this.render();
+  }
+
+  clear() {
+    if (this.els.length === 0) return;
+    this.pushUndo();
+    this.els = [];
+    this.selectedId = null;
+    this.render();
+  }
+
+  // ------------------------------------------------------------ 键盘
+
+  private bindKeyboard() {
+    window.addEventListener("keydown", (e) => {
+      if (this.editing) return;
+      const mod = this.isMac ? e.metaKey : e.ctrlKey;
+      const step = mod || e.shiftKey ? 10 : 1;
+
+      switch (e.key) {
+        case "Escape":
+          e.preventDefault();
+          void invoke("close_overlay");
+          return;
+        case "Delete":
+        case "Backspace":
+          e.preventDefault();
+          this.deleteSelected();
+          return;
+        case "ArrowUp":
+        case "ArrowDown":
+        case "ArrowLeft":
+        case "ArrowRight": {
+          const el = this.selected;
+          if (!el) return;
+          e.preventDefault();
+          const dx =
+            e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          this.pushUndo();
+          this.translate(el, dx, dy);
+          this.syncNode(el);
+          return;
+        }
+        default:
+          break;
+      }
+
+      if ((e.key === "z" || e.key === "Z") && mod) {
+        e.preventDefault();
+        this.undo();
+        return;
+      }
+      if ((e.key === "y" || e.key === "Y") && mod) {
+        e.preventDefault();
+        return;
+      }
+    });
+  }
+
+  private get isMac(): boolean {
+    return navigator.platform.toLowerCase().includes("mac");
+  }
+
+  // ------------------------------------------------------------ 激光笔动画
+
+  private loop() {
+    const tick = () => {
+      const now = performance.now();
+      if (this.lasers.length) {
+        this.lasers = this.lasers.filter((l) => now - l.born < LASER_LIFETIME);
+        this.laserLayer.replaceChildren();
+        for (const laser of this.lasers) {
+          const age = now - laser.born;
+          const opacity = Math.max(0, 1 - age / LASER_LIFETIME);
+          const p = svg("path", {
+            d: pathOf(laser.pts),
+            fill: "none",
+            stroke: "#ff2d55",
+            "stroke-width": 6,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            opacity,
+          });
+          this.laserLayer.appendChild(p);
+        }
+      }
+      this.raf = requestAnimationFrame(tick);
+    };
+    this.raf = requestAnimationFrame(tick);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+  }
+}
+
+function handlePoint(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  handle: Handle,
+): { x: number; y: number } {
+  switch (handle) {
+    case "nw":
+      return { x, y };
+    case "n":
+      return { x: x + w / 2, y };
+    case "ne":
+      return { x: x + w, y };
+    case "e":
+      return { x: x + w, y: y + h / 2 };
+    case "se":
+      return { x: x + w, y: y + h };
+    case "s":
+      return { x: x + w / 2, y: y + h };
+    case "sw":
+      return { x, y: y + h };
+    case "w":
+    default:
+      return { x, y: y + h / 2 };
+  }
+}
+
+function pathOf(pts: Pt[]): string {
+  if (!pts.length) return "";
+  return pts
+    .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+    .join(" ");
+}
