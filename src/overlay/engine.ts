@@ -120,6 +120,8 @@ export class Engine {
     this.hooks = hooks;
 
     this.svg = svg("svg", { width: "100%", height: "100%" });
+    this.svg.setAttribute("role", "application");
+    this.svg.setAttribute("aria-label", "标注画布");
     this.syncClass();
     this.scene = svg("g", { class: "mk-scene" });
     this.laserLayer = svg("g", { class: "mk-lasers" });
@@ -542,6 +544,10 @@ export class Engine {
   private onPointerDown(e: PointerEvent) {
     if (this.mode === "pass") return;
     if (this.editing) this.commitEdit();
+
+    // 阻止默认行为：否则浏览器会在 pointerdown 之后把焦点移回 body，
+    // 导致刚创建的文字/序号编辑框立刻失焦并被清空。
+    e.preventDefault();
 
     const pt = this.localPoint(e);
     try {
@@ -1021,10 +1027,14 @@ export class Engine {
       ta.style.height = "auto";
       ta.style.height = `${ta.scrollHeight}px`;
     });
-    ta.focus();
-    ta.select();
-    ta.style.height = "auto";
-    ta.style.height = `${ta.scrollHeight}px`;
+    // 延迟到下一帧再聚焦，确保不会被本次点击的默认行为抢走焦点
+    requestAnimationFrame(() => {
+      if (this.editor !== ta) return;
+      ta.focus();
+      ta.select();
+      ta.style.height = "auto";
+      ta.style.height = `${ta.scrollHeight}px`;
+    });
   }
 
   private commitEdit() {
@@ -1042,7 +1052,12 @@ export class Engine {
         editing.el.fontSize,
         editing.el.wrapW ?? TEXT_BOX_WIDTH,
       );
+    } else if (editing.el.type === "number") {
+      // 序号即使没有文字也保留（圆点本身就是有效标注）
+      editing.el.text = "";
+      editing.el.lines = [""];
     } else {
+      // 文字为空则丢弃
       this.els = this.els.filter((x) => x.id !== editing.el.id);
     }
     this.render();
