@@ -23,6 +23,18 @@ interface BBox {
   h: number;
 }
 
+/** 缩放开始时对元素几何的快照，保证每帧都相对原始状态计算 */
+interface Geom {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  pts?: Pt[];
+  text?: string;
+  fontSize: number;
+  wrapW?: number;
+}
+
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
 const HANDLE_CURSOR: Record<Handle, string> = {
@@ -41,7 +53,13 @@ type DragState =
   | { kind: "draw"; el: MarkEl }
   | { kind: "move"; el: MarkEl; ox: number; oy: number }
   | { kind: "part"; el: MarkEl; part: "badge" | "label"; ox: number; oy: number }
-  | { kind: "resize"; el: MarkEl; handle: Handle; box: BBox };
+  | {
+      kind: "resize";
+      el: MarkEl;
+      handle: Handle;
+      box: BBox;
+      orig: Geom;
+    };
 
 interface LaserStroke {
   pts: Pt[];
@@ -540,11 +558,13 @@ export class Engine {
       if (handleEl && this.selected) {
         const handle = handleEl.getAttribute("data-handle") as Handle;
         this.pushUndo();
+        const target = this.selected;
         this.drag = {
           kind: "resize",
-          el: this.selected,
+          el: target,
           handle,
-          box: this.bboxOf(this.selected),
+          box: this.bboxOf(target),
+          orig: this.snapshot(target),
         };
         return;
       }
@@ -647,7 +667,7 @@ export class Engine {
 
     if (d.kind === "resize") {
       const nb = this.resizedBox(d.box, d.handle, pt.x, pt.y);
-      this.applyBox(d.el, d.box, nb, d.handle);
+      this.applyBox(d.el, d.orig, d.box, nb, d.handle);
       this.syncNode(d.el);
       return;
     }
@@ -774,6 +794,20 @@ export class Engine {
     }
   }
 
+  /** 快照元素的可变几何信息 */
+  private snapshot(el: MarkEl): Geom {
+    return {
+      x1: el.x1,
+      y1: el.y1,
+      x2: el.x2,
+      y2: el.y2,
+      pts: el.pts?.map((p) => ({ ...p })),
+      text: el.text,
+      fontSize: el.fontSize,
+      wrapW: el.wrapW,
+    };
+  }
+
   /** 拖拽手柄后新的包围盒 */
   private resizedBox(b: BBox, handle: Handle, px: number, py: number): BBox {
     let x = b.x;
@@ -799,8 +833,17 @@ export class Engine {
     return { x, y, w, h };
   }
 
-  /** 将元素从旧包围盒缩放到新包围盒 */
-  private applyBox(el: MarkEl, box: BBox, nb: BBox, handle: Handle) {
+  /**
+   * 将元素从原始包围盒缩放到新包围盒。
+   * 必须基于拖拽开始时的快照计算，否则每帧都会重复缩放导致尺寸暴涨。
+   */
+  private applyBox(
+    el: MarkEl,
+    orig: Geom,
+    box: BBox,
+    nb: BBox,
+    handle: Handle,
+  ) {
     const sx = box.w <= 0.5 ? 1 : nb.w / box.w;
     const sy = box.h <= 0.5 ? 1 : nb.h / box.h;
 
@@ -808,9 +851,10 @@ export class Engine {
       // 文字以左上角为锚点：只移动被拖动的那一侧
       el.x1 = handle.includes("w") ? nb.x : box.x;
       el.y1 = handle.includes("n") ? nb.y : box.y;
-      el.fontSize = Math.max(8, Math.round(el.fontSize * sy));
+      el.fontSize = Math.max(8, Math.round(orig.fontSize * sy));
       el.wrapW = Math.max(40, nb.w);
-      el.lines = this.wrap(el.text ?? "", el.fontSize, el.wrapW);
+      el.text = orig.text;
+      el.lines = this.wrap(orig.text ?? "", el.fontSize, el.wrapW);
       return;
     }
 
@@ -819,25 +863,25 @@ export class Engine {
       y: nb.y + (py - box.y) * sy,
     });
 
-    const p1 = map(el.x1, el.y1);
-    const p2 = map(el.x2, el.y2);
+    const p1 = map(orig.x1, orig.y1);
+    const p2 = map(orig.x2, orig.y2);
     el.x1 = p1.x;
     el.y1 = p1.y;
     el.x2 = p2.x;
     el.y2 = p2.y;
-    if (el.pts) {
-      for (const pt of el.pts) {
-        const p = map(pt.x, pt.y);
-        pt.x = p.x;
-        pt.y = p.y;
-      }
+    if (orig.pts) {
+      el.pts = orig.pts.map((p) => {
+        const q = map(p.x, p.y);
+        return { x: q.x, y: q.y, t: p.t };
+      });
     }
     if (el.type === "number") {
-      el.fontSize = Math.max(8, Math.round(el.fontSize * Math.min(sx, sy)));
+      el.fontSize = Math.max(8, Math.round(orig.fontSize * Math.min(sx, sy)));
+      el.text = orig.text;
       el.lines = this.wrap(
-        el.text ?? "",
+        orig.text ?? "",
         el.fontSize,
-        el.wrapW ?? TEXT_BOX_WIDTH,
+        orig.wrapW ?? TEXT_BOX_WIDTH,
       );
     }
   }
@@ -849,11 +893,12 @@ export class Engine {
     if (!el || this.mode !== "select") return;
 
     const box = this.bboxOf(el);
-    const pad = 7;
-    const x = box.x - pad;
-    const y = box.y - pad;
-    const w = box.w + pad * 2;
-    const h = box.h + pad * 2;
+    // 虚线框与真实包围盒重合，手柄落在真实角点上，
+    // 这样抓住手柄时不会出现「一按就跳一下」的偏移。
+    const x = box.x;
+    const y = box.y;
+    const w = box.w;
+    const h = box.h;
 
     // 白色实线外框，保证在浅色背景上也清晰可见
     this.selectionLayer.appendChild(
