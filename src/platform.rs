@@ -164,7 +164,7 @@ fn macos_screen_under_cursor() -> Option<ScreenRect> {
     if count == 0 {
         return None;
     }
-    let bounds = unsafe { CGDisplayBounds(display) };
+    let bounds = CGDisplayBounds(display);
     Some(ScreenRect {
         x: bounds.origin.x as f32,
         y: bounds.origin.y as f32,
