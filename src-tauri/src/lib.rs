@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, RunEvent, State, WebviewUrl,
@@ -59,6 +61,12 @@ impl Mode {
 pub struct AppState {
     settings: Mutex<HashMap<String, String>>,
     mode: Mutex<Mode>,
+    /// 工具栏在覆盖层窗口内的矩形 (x, y, w, h)，由前端上报
+    toolbar_rect: Mutex<Option<[f64; 4]>>,
+    /// 覆盖层窗口在全局屏幕上的原点
+    window_origin: Mutex<[f64; 2]>,
+    /// 当前是否开启了鼠标穿透
+    click_through: AtomicBool,
 }
 
 fn default_settings() -> HashMap<String, String> {
@@ -114,13 +122,29 @@ fn target_rect(app: &AppHandle) -> (f64, f64, f64, f64) {
     (0.0, 0.0, 1440.0, 900.0)
 }
 
+/// 统一设置鼠标穿透（必须在主线程执行）
+fn apply_click_through(app: &AppHandle, ignore: bool) {
+    let state = app.state::<AppState>();
+    if state.click_through.swap(ignore, Ordering::Relaxed) == ignore {
+        return;
+    }
+    let handle = app.clone();
+    let inner = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        if let Some(w) = inner.get_webview_window(OVERLAY_LABEL) {
+            let _ = w.set_ignore_cursor_events(ignore);
+        }
+    });
+}
+
 fn set_mode(app: &AppHandle, mode: Mode) {
     *app.state::<AppState>().mode.lock().unwrap() = mode;
 
+    // 穿透模式：默认整窗穿透，后台线程会在鼠标移到工具栏时恢复可点
+    apply_click_through(app, mode == Mode::Pass);
+
     if let Some(w) = overlay(app) {
-        let pass = mode == Mode::Pass;
-        let _ = w.set_ignore_cursor_events(pass);
-        if !pass {
+        if mode != Mode::Pass {
             let _ = w.set_focus();
         }
     }
@@ -145,7 +169,9 @@ fn show_overlay(app: &AppHandle) {
     let (x, y, width, height) = target_rect(app);
     let _ = w.set_position(LogicalPosition::new(x, y));
     let _ = w.set_size(LogicalSize::new(width, height));
-    let _ = w.set_ignore_cursor_events(false);
+    *app.state::<AppState>().window_origin.lock().unwrap() = [x, y];
+    *app.state::<AppState>().toolbar_rect.lock().unwrap() = None;
+    apply_click_through(app, false);
     let _ = w.show();
     let _ = w.set_focus();
 
@@ -159,7 +185,7 @@ fn show_overlay(app: &AppHandle) {
 
 fn hide_overlay(app: &AppHandle) {
     if let Some(w) = overlay(app) {
-        let _ = w.set_ignore_cursor_events(false);
+        apply_click_through(app, false);
         let _ = w.hide();
         let _ = w.emit("overlay:close", ());
     }
@@ -213,6 +239,17 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 前端上报工具栏在窗口内的矩形，供穿透模式判断鼠标是否悬停在工具栏上
+#[tauri::command]
+fn set_toolbar_rect(app: AppHandle, rect: Vec<f64>) {
+    if rect.len() != 4 {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let mut guard = state.toolbar_rect.lock().unwrap();
+    *guard = Some([rect[0], rect[1], rect[2], rect[3]]);
+}
+
 // ---------------------------------------------------------------- 启动
 
 pub fn run() {
@@ -262,6 +299,37 @@ pub fn run() {
             app.manage(AppState {
                 settings: Mutex::new(default_settings()),
                 mode: Mutex::new(Mode::Draw),
+                toolbar_rect: Mutex::new(None),
+                window_origin: Mutex::new([0.0, 0.0]),
+                click_through: AtomicBool::new(false),
+            });
+
+            // 穿透模式下的动态穿透：
+            // 鼠标移到工具栏区域时临时恢复可点击，方便切回其它模式
+            let poll_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    let mode = *poll_handle.state::<AppState>().mode.lock().unwrap();
+                    if mode != Mode::Pass {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
+                    let rect = *poll_handle.state::<AppState>().toolbar_rect.lock().unwrap();
+                    let origin = *poll_handle.state::<AppState>().window_origin.lock().unwrap();
+                    if let Some(rect) = rect {
+                        if let Mouse::Position { x: cx, y: cy } = Mouse::get_mouse_position() {
+                            let gx = origin[0] + rect[0];
+                            let gy = origin[1] + rect[1];
+                            let inside = (cx as f64) >= gx
+                                && (cx as f64) <= gx + rect[2]
+                                && (cy as f64) >= gy
+                                && (cy as f64) <= gy + rect[3];
+                            // 悬停在工具栏上时不穿透，其它区域继续穿透
+                            apply_click_through(&poll_handle, !inside);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
             });
 
             // 覆盖全屏的透明标注层
@@ -292,6 +360,7 @@ pub fn run() {
             set_mode_cmd,
             get_mode,
             quit_app,
+            set_toolbar_rect,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

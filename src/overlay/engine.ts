@@ -108,6 +108,7 @@ export class Engine {
   private drag: DragState = null;
   private lasers: LaserStroke[] = [];
   private undoStack: string[] = [];
+  private redoStack: string[] = [];
   private nodes = new Map<string, SVGGElement>();
   private editor: HTMLTextAreaElement | null = null;
   private editing: { el: MarkEl; part: "text" | "label" } | null = null;
@@ -247,12 +248,16 @@ export class Engine {
         break;
       }
       case "arrow": {
+        // 线段在箭头三角形的底部收尾，
+        // 否则圆头线帽会从箭头尖端穿出去，看着像三角和线错位。
+        const ang = Math.atan2(el.y2 - el.y1, el.x2 - el.x1);
+        const head = this.arrowHeadSize(el);
         g.appendChild(
           svg("line", {
             x1: el.x1,
             y1: el.y1,
-            x2: el.x2,
-            y2: el.y2,
+            x2: el.x2 - Math.cos(ang) * head * 0.94,
+            y2: el.y2 - Math.sin(ang) * head * 0.94,
             stroke: el.stroke,
             "stroke-width": el.width,
             "stroke-linecap": "round",
@@ -454,10 +459,15 @@ export class Engine {
     });
   }
 
+  /** 箭头三角形长度 */
+  private arrowHeadSize(el: MarkEl): number {
+    return Math.max(11, el.width * 3.0);
+  }
+
   private arrowHead(el: MarkEl): SVGPolygonElement {
     const ang = Math.atan2(el.y2 - el.y1, el.x2 - el.x1);
-    const size = Math.max(10, el.width * 3.2);
-    const spread = 0.42;
+    const size = this.arrowHeadSize(el);
+    const spread = 0.5;
     const p1 = [
       el.x2,
       el.y2,
@@ -527,6 +537,98 @@ export class Engine {
   private localPoint(e: PointerEvent): Pt {
     const r = this.svg.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() };
+  }
+
+  /**
+   * 几何命中测试（不依赖 DOM 事件目标），用于「鼠标悬停在标注上」的场景。
+   * 返回命中的元素 id 及其部分（序号的圆点 / 文本框）。
+   */
+  hitAt(
+    p: { x: number; y: number },
+    tol = 10,
+  ): { id: string; part?: "badge" | "label" } | null {
+    for (let i = this.els.length - 1; i >= 0; i--) {
+      const el = this.els[i];
+      switch (el.type) {
+        case "pen":
+        case "laser": {
+          const pts = el.pts ?? [];
+          for (let j = 1; j < pts.length; j++) {
+            if (distToSegment(p, pts[j - 1], pts[j]) <= tol) {
+              return { id: el.id };
+            }
+          }
+          break;
+        }
+        case "line":
+        case "arrow": {
+          if (
+            distToSegment(
+              p,
+              { x: el.x1, y: el.y1 },
+              { x: el.x2, y: el.y2 },
+            ) <= tol
+          ) {
+            return { id: el.id };
+          }
+          break;
+        }
+        case "rect": {
+          const d = distToRectBorder(
+            p,
+            Math.min(el.x1, el.x2),
+            Math.min(el.y1, el.y2),
+            Math.max(el.x1, el.x2),
+            Math.max(el.y1, el.y2),
+          );
+          if (d <= tol) return { id: el.id };
+          break;
+        }
+        case "ellipse": {
+          const cx = (el.x1 + el.x2) / 2;
+          const cy = (el.y1 + el.y2) / 2;
+          const rx = Math.abs(el.x2 - el.x1) / 2;
+          const ry = Math.abs(el.y2 - el.y1) / 2;
+          if (rx > 0.5 && ry > 0.5) {
+            const r = Math.hypot((p.x - cx) / rx, (p.y - cy) / ry);
+            if (Math.abs(r - 1) * Math.min(rx, ry) <= tol) {
+              return { id: el.id };
+            }
+          }
+          break;
+        }
+        case "text": {
+          const box = this.textBoxOf(el);
+          if (box && inRect(p, box)) return { id: el.id };
+          break;
+        }
+        case "number": {
+          const r = Math.max(12, el.fontSize * 0.62);
+          const d = Math.hypot(p.x - el.x1, p.y - el.y1);
+          if (d <= r + tol) return { id: el.id, part: "badge" };
+          const label = this.textBoxOf(el);
+          if (label && inRect(p, label)) {
+            return { id: el.id, part: "label" };
+          }
+          break;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** 元素文本的实际渲染包围盒 */
+  private textBoxOf(el: MarkEl): DOMRect | null {
+    const g = this.nodes.get(el.id);
+    if (!g) return null;
+    const t = g.querySelector("text");
+    if (!t) return null;
+    try {
+      const b = t.getBBox();
+      return new DOMRect(b.x - 3, b.y - 3, b.width + 6, b.height + 6);
+    } catch {
+      return null;
+    }
   }
 
   private hitInfo(e: PointerEvent): { el: MarkEl; part?: string } | null {
@@ -620,6 +722,23 @@ export class Engine {
       return;
     }
 
+    // 先记录快照（不含即将新建的元素），再加入元素
+    this.pushUndo();
+    // 标记模式下：鼠标停在已有标注上时直接拖动它
+    // （按住 Alt / Option 可强制绘制新标注）
+    if (!e.altKey) {
+      const hit = this.hitAt(pt, 12);
+      if (hit) {
+        const target = this.els.find((x) => x.id === hit.id);
+        if (target) {
+          this.select(target.id);
+          this.pushUndo();
+          this.drag = { kind: "move", el: target, ox: pt.x, oy: pt.y };
+          return;
+        }
+      }
+    }
+
     const el = this.createEl(this.tool, pt);
     if (this.tool === "laser") {
       this.lasers.push({ pts: [pt], born: performance.now() });
@@ -627,14 +746,16 @@ export class Engine {
     }
     this.els.push(el);
     this.drag = { kind: "draw", el };
-    this.pushUndo();
     this.syncNode(el);
   }
 
   private onPointerMove(e: PointerEvent) {
     const pt = this.localPoint(e);
     const d = this.drag;
-    if (!d) return;
+    if (!d) {
+      this.updateHoverCursor(pt, e.altKey);
+      return;
+    }
 
     if (d.kind === "draw") {
       const el = d.el;
@@ -693,6 +814,23 @@ export class Engine {
       }
       this.syncNode(el);
     }
+  }
+
+  /** 悬停在已有标注上时显示移动光标，提示可以直接拖动 */
+  private updateHoverCursor(p: { x: number; y: number }, alt: boolean) {
+    if (this.mode === "select") {
+      this.svg.style.cursor = "default";
+      return;
+    }
+    if (this.mode === "pass") {
+      this.svg.style.cursor = "default";
+      return;
+    }
+    const movable =
+      !alt && this.tool !== "text" && this.tool !== "number"
+        ? this.hitAt(p, 12)
+        : null;
+    this.svg.style.cursor = movable ? "move" : "crosshair";
   }
 
   private onPointerUp(e: PointerEvent) {
@@ -1123,6 +1261,7 @@ export class Engine {
   // ------------------------------------------------------------ 撤销 / 清空
 
   private pushUndo() {
+    this.redoStack = [];
     this.undoStack.push(JSON.stringify(this.els));
     if (this.undoStack.length > 100) this.undoStack.shift();
   }
@@ -1130,9 +1269,27 @@ export class Engine {
   undo() {
     const last = this.undoStack.pop();
     if (!last) return;
+    this.redoStack.push(JSON.stringify(this.els));
     this.els = JSON.parse(last) as MarkEl[];
     this.selectedId = null;
     this.render();
+  }
+
+  redo() {
+    const next = this.redoStack.pop();
+    if (!next) return;
+    this.undoStack.push(JSON.stringify(this.els));
+    this.els = JSON.parse(next) as MarkEl[];
+    this.selectedId = null;
+    this.render();
+  }
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.redoStack.length > 0;
   }
 
   clear() {
@@ -1182,11 +1339,16 @@ export class Engine {
 
       if ((e.key === "z" || e.key === "Z") && mod) {
         e.preventDefault();
-        this.undo();
+        if (e.shiftKey) {
+          this.redo();
+        } else {
+          this.undo();
+        }
         return;
       }
       if ((e.key === "y" || e.key === "Y") && mod) {
         e.preventDefault();
+        this.redo();
         return;
       }
     });
@@ -1255,6 +1417,47 @@ function handlePoint(
     default:
       return { x, y: y + h / 2 };
   }
+}
+
+/** 点是否在矩形内 */
+function inRect(
+  p: { x: number; y: number },
+  r: { left: number; top: number; right: number; bottom: number },
+): boolean {
+  return (
+    p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom
+  );
+}
+
+/** 点到线段的距离 */
+function distToSegment(
+  p: { x: number; y: number },
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const len2 = abx * abx + aby * aby;
+  if (len2 < 1e-6) return Math.hypot(p.x - a.x, p.y - a.y);
+  let t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
+}
+
+/** 点到矩形边框的距离（内部返回到最近边的距离） */
+function distToRectBorder(
+  p: { x: number; y: number },
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = Math.max(x1 - p.x, 0, p.x - x2);
+  const dy = Math.max(y1 - p.y, 0, p.y - y2);
+  if (dx === 0 && dy === 0) {
+    return Math.min(p.x - x1, x2 - p.x, p.y - y1, y2 - p.y);
+  }
+  return Math.hypot(dx, dy);
 }
 
 function pathOf(pts: Pt[]): string {

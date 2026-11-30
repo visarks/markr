@@ -76,13 +76,13 @@ body {
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
-  padding: 8px 10px;
-  border-radius: 14px;
+  padding: 10px 12px;
+  border-radius: 16px;
   background: var(--mk-bg);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 14px 46px rgba(0, 0, 0, 0.5);
   color: var(--mk-fg);
   cursor: grab;
 }
@@ -91,68 +91,91 @@ body {
   cursor: grabbing;
 }
 
-.mk-bar {
+/* 每一行 */
+.mk-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
   justify-content: center;
-  max-width: min(1180px, 92vw);
+}
+
+.mk-row + .mk-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .mk-group {
   display: flex;
   align-items: center;
-  gap: 5px;
-}
-
-.mk-tools {
-  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .mk-sep {
   width: 1px;
-  height: 22px;
-  background: rgba(255, 255, 255, 0.16);
+  height: 34px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
-.mk-btn {
+/* 图标按钮：图标在上、文字在下 */
+.mk-icon-btn {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--mk-bg-soft);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--mk-fg);
-  border-radius: 8px;
-  padding: 5px 10px;
-  font-size: 13px;
-  line-height: 1.2;
+  border-radius: 10px;
+  padding: 6px 8px 5px;
+  min-width: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.15;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
   white-space: nowrap;
 }
 
-.mk-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+.mk-icon-btn span {
+  opacity: 0.86;
 }
 
-.mk-btn:active {
+.mk-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.mk-icon-btn:active:not(:disabled) {
   transform: translateY(1px);
 }
 
-.mk-btn.active {
+.mk-icon-btn.active {
   background: var(--mk-accent);
   border-color: var(--mk-accent);
   color: #fff;
+}
+
+.mk-icon-btn.active span {
+  opacity: 1;
   font-weight: 600;
 }
 
-.mk-danger:hover {
+.mk-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mk-icon-btn.mk-danger:hover:not(:disabled) {
   background: var(--mk-danger);
   border-color: var(--mk-danger);
 }
 
-.mk-mode-btn.active {
-  background: #34c759;
-  border-color: #34c759;
+.mk-mode-btn[data-mode="select"].active {
+  background: #5e5ce6;
+  border-color: #5e5ce6;
 }
 
 .mk-mode-btn[data-mode="pass"].active {
@@ -160,39 +183,62 @@ body {
   border-color: #ff9f0a;
 }
 
-.mk-label {
-  font-size: 12px;
+/* 图标 */
+.mk-ico {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+/* 样式字段：图标在上、名称在下、控制项再下 */
+.mk-row-style {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.mk-field {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 84px;
+}
+
+.mk-field > .mk-ico {
+  width: 17px;
+  height: 17px;
   opacity: 0.75;
-  margin-right: 2px;
 }
 
-.mk-value {
-  font-size: 12px;
-  min-width: 20px;
-  text-align: center;
-  opacity: 0.85;
-  font-variant-numeric: tabular-nums;
+.mk-field-label {
+  font-size: 11px;
+  opacity: 0.72;
+  line-height: 1;
 }
 
-.mk-range {
-  width: 84px;
-  accent-color: var(--mk-accent);
-  cursor: pointer;
+.mk-field-ctl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.mk-color {
-  width: 28px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
+.mk-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 250px;
 }
 
 .mk-swatch {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.35);
   cursor: pointer;
@@ -209,11 +255,35 @@ body {
   box-shadow: 0 0 0 2px var(--mk-accent);
 }
 
+.mk-color {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mk-range {
+  width: 86px;
+  accent-color: var(--mk-accent);
+  cursor: pointer;
+}
+
+.mk-value {
+  font-size: 11px;
+  min-width: 20px;
+  text-align: center;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
 .mk-check {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 11px;
   opacity: 0.85;
   cursor: pointer;
 }

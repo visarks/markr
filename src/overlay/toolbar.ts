@@ -8,16 +8,32 @@ import {
   type Tool,
 } from "./types";
 
-const TYPE_LABEL: Record<string, string> = {
-  pen: "画笔",
-  arrow: "箭头",
-  line: "直线",
-  laser: "激光笔",
-  text: "文字",
-  number: "序号",
-  ellipse: "椭圆",
-  rect: "矩形",
-};
+/** 图标库（24×24 线性图标） */
+const ICONS = {
+  mark: `<path d="M12 20h8"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.2 18.8 3 20l1.2-4.2Z"/>`,
+  select: `<path d="M5 3 19 11l-6.2 1.7L10.3 19 5 3Z"/>`,
+  pass: `<rect x="7.5" y="2.5" width="9" height="19" rx="4.5"/><path d="M12 6.5V10"/><path d="M3 3l18 18"/>`,
+  undo: `<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>`,
+  redo: `<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h4"/>`,
+  clear: `<path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7 7.5 20h9L17.5 7"/><path d="M10.5 11v5.5M13.5 11v5.5"/>`,
+  exit: `<path d="M18 6 6 18M6 6l12 12"/>`,
+  pen: `<path d="M3 18c3.5 0 3-6.5 6.5-6.5S13 18 16.5 18 21 11 21 11"/>`,
+  arrow: `<path d="M4.5 12h13.7"/><path d="m13.4 6.6 5.4 5.4-5.4 5.4"/>`,
+  line: `<path d="M5.2 18.6 18.8 5.4"/>`,
+  laser: `<path d="M12 3.5v3.5M12 17v3.5M3.5 12H7M17 12h3.5"/><circle cx="12" cy="12" r="2.4"/>`,
+  rect: `<rect x="3.5" y="5.5" width="17" height="13" rx="1.5"/>`,
+  ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="6.5"/>`,
+  number: `<circle cx="6" cy="12" r="3.2"/><path d="M12 8.2h8v7.6h-8z"/>`,
+  palette: `<path d="M12 3a9 9 0 1 0 0 18h1.4a2 2 0 0 0 0-4H13a2 2 0 0 1 0-4h3.2A4.8 4.8 0 0 0 21 8c0-3-4-5-9-5Z"/><circle cx="7.6" cy="11.4" r="1"/><circle cx="10.2" cy="7.4" r="1"/><circle cx="15" cy="7.4" r="1"/>`,
+  width: `<path d="M3.5 8.5h17" stroke-width="1.4"/><path d="M3.5 15.5h17" stroke-width="4.5"/>`,
+  fontsize: `<path d="M2.5 18 6 6h1.2l3.5 12"/><path d="M3.9 13.6h5.4"/><path d="M13.5 18 16.2 10h1L20 18"/><path d="M14.6 15.2h4.3"/>`,
+  fill: `<path d="M6.2 10.4 12 4.6l7 7-6.2 6.2H8.6Z"/><path d="M8.6 4.6 4.6 8.6"/><path d="M19 14.5s2 2.6 2 4a2 2 0 1 1-4 0c0-1.4 2-4 2-4Z"/>`,
+} as const;
+
+type IconName = keyof typeof ICONS;
+
+const ICON = (name: IconName): string =>
+  `<svg class="mk-ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 const PALETTE = [
   "#ff3b30",
@@ -30,22 +46,16 @@ const PALETTE = [
   "#111111",
 ];
 
-const TOOLS: { id: Tool; label: string; hint: string }[] = [
-  { id: "pen", label: "画笔", hint: "自由绘制" },
-  { id: "arrow", label: "箭头", hint: "拖拽绘制箭头" },
-  { id: "line", label: "直线", hint: "拖拽绘制直线" },
-  { id: "laser", label: "激光笔", hint: "1 秒内渐隐消失" },
-  { id: "text", label: "文字", hint: "点击后输入文字" },
-  { id: "number", label: "序号", hint: "点击添加自动编号标注" },
-  { id: "ellipse", label: "椭圆", hint: "按住 Shift 绘制正圆" },
-  { id: "rect", label: "矩形", hint: "按住 Shift 绘制正方形" },
-];
-
-const MODES: { id: Mode; label: string }[] = [
-  { id: "draw", label: "标记" },
-  { id: "pass", label: "穿透" },
-  { id: "select", label: "选取" },
-];
+const TYPE_LABEL: Record<string, string> = {
+  pen: "画笔",
+  arrow: "箭头",
+  line: "直线",
+  laser: "激光笔",
+  text: "文字",
+  number: "序号",
+  ellipse: "椭圆",
+  rect: "矩形",
+};
 
 export class Toolbar {
   readonly el: HTMLElement;
@@ -66,55 +76,127 @@ export class Toolbar {
     this.syncStyle();
   }
 
+  /** 工具栏结构：
+   *  1) 标记/选取/穿透 · 撤销/重做 · 清空 · 退出
+   *  2) 画笔/箭头/直线/激光笔 · 矩形/椭圆/序号
+   *  3) 颜色 · 粗细/字号 · 填充
+   */
   private markup(): string {
-    const modeBtns = MODES.map(
-      (m) =>
-        `<button class="mk-btn mk-mode-btn" data-mode="${m.id}" title="${m.label}模式">${m.label}</button>`,
-    ).join("");
+    const modeBtns = (
+      [
+        ["draw", "标记", "mark"],
+        ["select", "选取", "select"],
+        ["pass", "穿透", "pass"],
+      ] as const
+    )
+      .map(
+        ([id, label, icon]) =>
+          `<button class="mk-btn mk-icon-btn mk-mode-btn" data-mode="${id}" title="${label}模式">${ICON(
+            icon,
+          )}<span>${label}</span></button>`,
+      )
+      .join("");
 
-    const toolBtns = TOOLS.map(
-      (t) =>
-        `<button class="mk-btn mk-tool-btn" data-tool="${t.id}" title="${t.hint}">${t.label}</button>`,
-    ).join("");
+    const toolBtns = (
+      [
+        ["pen", "画笔", "pen"],
+        ["arrow", "箭头", "arrow"],
+        ["line", "直线", "line"],
+        ["laser", "激光笔", "laser"],
+      ] as const
+    )
+      .map(
+        ([id, label, icon]) =>
+          `<button class="mk-btn mk-icon-btn" data-tool="${id}" title="${label}">${ICON(
+            icon,
+          )}<span>${label}</span></button>`,
+      )
+      .join("");
+
+    const shapeBtns = (
+      [
+        ["rect", "矩形", "rect"],
+        ["ellipse", "椭圆", "ellipse"],
+        ["number", "序号", "number"],
+      ] as const
+    )
+      .map(
+        ([id, label, icon]) =>
+          `<button class="mk-btn mk-icon-btn" data-tool="${id}" title="${label}">${ICON(
+            icon,
+          )}<span>${label}</span></button>`,
+      )
+      .join("");
 
     const swatches = PALETTE.map(
       (c) =>
-        `<button class="mk-swatch" data-color="${c}" style="background:${c}"></button>`,
+        `<button class="mk-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`,
     ).join("");
 
     return `
-      <div class="mk-bar">
+      <div class="mk-row">
         <div class="mk-group">${modeBtns}</div>
-        <span class="mk-badge" id="mk-sel">未选中</span>
-        <div class="mk-sep"></div>
-        <div class="mk-group mk-tools">${toolBtns}</div>
         <div class="mk-sep"></div>
         <div class="mk-group">
-          <span class="mk-label">粗细</span>
-          <input class="mk-range" id="mk-width" type="range" min="1" max="30" step="1" />
-          <span class="mk-value" id="mk-width-val">4</span>
+          <button class="mk-btn mk-icon-btn" id="mk-undo" title="撤销 (⌘Z)">${ICON(
+            "undo",
+          )}<span>撤销</span></button>
+          <button class="mk-btn mk-icon-btn" id="mk-redo" title="重做 (⌘⇧Z)">${ICON(
+            "redo",
+          )}<span>重做</span></button>
+          <button class="mk-btn mk-icon-btn" id="mk-clear" title="清空所有标注">${ICON(
+            "clear",
+          )}<span>清空</span></button>
+          <button class="mk-btn mk-icon-btn mk-danger" id="mk-exit" title="退出标注 (Esc)">${ICON(
+            "exit",
+          )}<span>退出</span></button>
         </div>
-        <div class="mk-group mk-swatches">${swatches}
-          <input class="mk-color" id="mk-color" type="color" title="自定义颜色" />
-        </div>
+      </div>
+
+      <div class="mk-row">
+        <div class="mk-group">${toolBtns}</div>
         <div class="mk-sep"></div>
-        <div class="mk-group">
-          <label class="mk-check"><input type="checkbox" id="mk-fill-toggle" /><span>填充</span></label>
-          <input class="mk-color" id="mk-fill" type="color" title="填充颜色" />
+        <div class="mk-group">${shapeBtns}</div>
+      </div>
+
+      <div class="mk-row mk-row-style">
+        <div class="mk-field">
+          ${ICON("palette")}
+          <span class="mk-field-label">颜色</span>
+          <div class="mk-swatches">${swatches}
+            <input class="mk-color" id="mk-color" type="color" title="自定义颜色" />
+          </div>
         </div>
-        <div class="mk-group">
-          <span class="mk-label">字号</span>
-          <input class="mk-range" id="mk-font" type="range" min="10" max="72" step="1" />
-          <span class="mk-value" id="mk-font-val">22</span>
-        </div>
-        <div class="mk-group">
-          <input class="mk-color" id="mk-font-color" type="color" title="文字颜色" />
-        </div>
+
         <div class="mk-sep"></div>
-        <div class="mk-group">
-          <button class="mk-btn" id="mk-undo" title="撤销 (⌘Z)">撤销</button>
-          <button class="mk-btn" id="mk-clear" title="清空所有标注">清空</button>
-          <button class="mk-btn mk-danger" id="mk-exit" title="退出标注 (Esc)">退出</button>
+
+        <div class="mk-field">
+          ${ICON("width")}
+          <span class="mk-field-label">粗细</span>
+          <div class="mk-field-ctl">
+            <input class="mk-range" id="mk-width" type="range" min="1" max="30" step="1" />
+            <span class="mk-value" id="mk-width-val">4</span>
+          </div>
+        </div>
+
+        <div class="mk-field">
+          ${ICON("fontsize")}
+          <span class="mk-field-label">字号</span>
+          <div class="mk-field-ctl">
+            <input class="mk-range" id="mk-font" type="range" min="10" max="72" step="1" />
+            <span class="mk-value" id="mk-font-val">22</span>
+          </div>
+        </div>
+
+        <div class="mk-sep"></div>
+
+        <div class="mk-field">
+          ${ICON("fill")}
+          <span class="mk-field-label">填充</span>
+          <div class="mk-field-ctl">
+            <label class="mk-check"><input type="checkbox" id="mk-fill-toggle" /><span>开启</span></label>
+            <input class="mk-color" id="mk-fill" type="color" title="填充颜色" />
+          </div>
         </div>
       </div>`;
   }
@@ -156,11 +238,6 @@ export class Toolbar {
     const color = this.el.querySelector<HTMLInputElement>("#mk-color")!;
     color.addEventListener("input", () => this.applyStyle({ color: color.value }));
 
-    const fontColor = this.el.querySelector<HTMLInputElement>("#mk-font-color")!;
-    fontColor.addEventListener("input", () =>
-      this.applyStyle({ fontColor: fontColor.value }),
-    );
-
     const fillToggle = this.el.querySelector<HTMLInputElement>("#mk-fill-toggle")!;
     fillToggle.addEventListener("change", () => {
       this.applyStyle({
@@ -176,9 +253,15 @@ export class Toolbar {
 
     this.el.querySelector("#mk-undo")!.addEventListener("click", () => {
       this.engine.undo();
+      this.syncHistory();
+    });
+    this.el.querySelector("#mk-redo")!.addEventListener("click", () => {
+      this.engine.redo();
+      this.syncHistory();
     });
     this.el.querySelector("#mk-clear")!.addEventListener("click", () => {
       this.engine.clear();
+      this.syncHistory();
     });
     this.el.querySelector("#mk-exit")!.addEventListener("click", () => {
       void invoke("close_overlay");
@@ -308,14 +391,12 @@ export class Toolbar {
     const width = this.el.querySelector<HTMLInputElement>("#mk-width")!;
     const font = this.el.querySelector<HTMLInputElement>("#mk-font")!;
     const color = this.el.querySelector<HTMLInputElement>("#mk-color")!;
-    const fontColor = this.el.querySelector<HTMLInputElement>("#mk-font-color")!;
     const fill = this.el.querySelector<HTMLInputElement>("#mk-fill")!;
     const fillToggle = this.el.querySelector<HTMLInputElement>("#mk-fill-toggle")!;
 
     width.value = String(this.style.width);
     font.value = String(this.style.fontSize);
     color.value = this.style.color;
-    fontColor.value = this.style.fontColor;
     fill.value = this.style.fill ?? this.style.color;
     fillToggle.checked = !!this.style.fill;
 
@@ -340,9 +421,15 @@ export class Toolbar {
   syncMode(mode: Mode) {
     this.el
       .querySelectorAll<HTMLButtonElement>("[data-mode]")
-      .forEach((b) =>
-        b.classList.toggle("active", b.dataset.mode === mode),
-      );
+      .forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  }
+
+  /** 撤销 / 重做按钮的可用状态 */
+  syncHistory() {
+    const undo = this.el.querySelector<HTMLButtonElement>("#mk-undo");
+    const redo = this.el.querySelector<HTMLButtonElement>("#mk-redo");
+    if (undo) undo.disabled = !this.engine.canUndo;
+    if (redo) redo.disabled = !this.engine.canRedo;
   }
 
   setHint(text: string) {
