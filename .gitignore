@@ -1,12 +1,28 @@
-# Rust / Cargo
-/target
-**/*.rs.bk
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
 
-# Tauri 遗留版本
-legacy/target
-legacy/tauri-src/target
-legacy/node_modules
-legacy/dist
+node_modules
+dist
+dist-ssr
+*.local
 
-# macOS
+# Rust / Tauri 构建产物
+target
+src-tauri/target
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
 .DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
