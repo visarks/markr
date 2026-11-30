@@ -33,3 +33,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# 独立 workspace，避免被上层 Cargo.toml 吸收
+[workspace]
