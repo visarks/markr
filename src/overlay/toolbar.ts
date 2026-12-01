@@ -18,16 +18,14 @@ const ICONS = {
   clear: `<path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7 7.5 20h9L17.5 7"/><path d="M10.5 11v5.5M13.5 11v5.5"/>`,
   exit: `<path d="M18 6 6 18M6 6l12 12"/>`,
   pen: `<path d="M3 18c3.5 0 3-6.5 6.5-6.5S13 18 16.5 18 21 11 21 11"/>`,
-  arrow: `<path d="M4.5 12h13.7"/><path d="m13.4 6.6 5.4 5.4-5.4 5.4"/>`,
+  highlighter: `<path d="M14.5 3.5 20.5 9.5 11 19H6l-2-5Z"/><path d="M4 21h7"/>`,
+  arrow: `<path d="M4 12h15"/><path d="m13 6 6 6-6 6"/>`,
   line: `<path d="M5.2 18.6 18.8 5.4"/>`,
   laser: `<path d="M12 3.5v3.5M12 17v3.5M3.5 12H7M17 12h3.5"/><circle cx="12" cy="12" r="2.4"/>`,
+  text: `<path d="M5 6.5h14"/><path d="M12 6.5V19"/>`,
+  number: `<circle cx="6" cy="12" r="3.2"/><path d="M12 8.2h8v7.6h-8z"/>`,
   rect: `<rect x="3.5" y="5.5" width="17" height="13" rx="1.5"/>`,
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="6.5"/>`,
-  number: `<circle cx="6" cy="12" r="3.2"/><path d="M12 8.2h8v7.6h-8z"/>`,
-  palette: `<path d="M12 3a9 9 0 1 0 0 18h1.4a2 2 0 0 0 0-4H13a2 2 0 0 1 0-4h3.2A4.8 4.8 0 0 0 21 8c0-3-4-5-9-5Z"/><circle cx="7.6" cy="11.4" r="1"/><circle cx="10.2" cy="7.4" r="1"/><circle cx="15" cy="7.4" r="1"/>`,
-  width: `<path d="M3.5 8.5h17" stroke-width="1.4"/><path d="M3.5 15.5h17" stroke-width="4.5"/>`,
-  fontsize: `<path d="M2.5 18 6 6h1.2l3.5 12"/><path d="M3.9 13.6h5.4"/><path d="M13.5 18 16.2 10h1L20 18"/><path d="M14.6 15.2h4.3"/>`,
-  fill: `<path d="M6.2 10.4 12 4.6l7 7-6.2 6.2H8.6Z"/><path d="M8.6 4.6 4.6 8.6"/><path d="M19 14.5s2 2.6 2 4a2 2 0 1 1-4 0c0-1.4 2-4 2-4Z"/>`,
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -48,13 +46,68 @@ const PALETTE = [
 
 const TYPE_LABEL: Record<string, string> = {
   pen: "画笔",
+  highlighter: "荧光笔",
   arrow: "箭头",
   line: "直线",
   laser: "激光笔",
   text: "文字",
   number: "序号",
-  ellipse: "椭圆",
+  ellipse: "圆形",
   rect: "矩形",
+};
+
+/** 样式字段 */
+type FieldKey = "color" | "width" | "fill" | "fontSize" | "fontColor";
+
+interface FieldDef {
+  key: FieldKey;
+  label: string;
+}
+
+/**
+ * 每个工具可调节的样式。
+ * 例如选中「矩形」时提供：边框颜色 / 粗细 / 填充颜色。
+ */
+const TOOL_FIELDS: Record<string, FieldDef[]> = {
+  pen: [
+    { key: "color", label: "颜色" },
+    { key: "width", label: "粗细" },
+  ],
+  highlighter: [
+    { key: "color", label: "颜色" },
+    { key: "width", label: "粗细" },
+  ],
+  laser: [
+    { key: "color", label: "颜色" },
+    { key: "width", label: "粗细" },
+  ],
+  line: [
+    { key: "color", label: "颜色" },
+    { key: "width", label: "粗细" },
+  ],
+  arrow: [
+    { key: "color", label: "颜色" },
+    { key: "width", label: "粗细" },
+    { key: "fill", label: "填充" },
+  ],
+  rect: [
+    { key: "color", label: "边框颜色" },
+    { key: "width", label: "粗细" },
+    { key: "fill", label: "填充颜色" },
+  ],
+  ellipse: [
+    { key: "color", label: "边框颜色" },
+    { key: "width", label: "粗细" },
+    { key: "fill", label: "填充颜色" },
+  ],
+  text: [
+    { key: "fontColor", label: "文字颜色" },
+    { key: "fontSize", label: "字号" },
+  ],
+  number: [
+    { key: "color", label: "颜色" },
+    { key: "fontSize", label: "字号" },
+  ],
 };
 
 export class Toolbar {
@@ -62,6 +115,7 @@ export class Toolbar {
   readonly hintEl: HTMLElement;
   private engine: Engine;
   private style: Style = { ...DEFAULT_STYLE };
+  private fieldsRow: HTMLElement;
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -69,17 +123,20 @@ export class Toolbar {
     this.el.className = "mk-toolbar";
     this.el.innerHTML = this.markup();
 
+    this.fieldsRow = this.el.querySelector(".mk-row-style") as HTMLElement;
+
     this.hintEl = document.createElement("div");
     this.hintEl.className = "mk-hint";
 
     this.bind();
+    this.renderFields();
     this.syncStyle();
   }
 
-  /** 工具栏结构：
-   *  1) 标记/选取/穿透 · 撤销/重做 · 清空 · 退出
-   *  2) 画笔/箭头/直线/激光笔 · 矩形/椭圆/序号
-   *  3) 颜色 · 粗细/字号 · 填充
+  /**
+   * 工具栏结构：
+   *  第一行 标记/选取/穿透 | 各种画笔 | 撤销/重做 | 清空/退出
+   *  第二行 随所选工具动态变化的样式项
    */
   private markup(): string {
     const modeBtns = (
@@ -100,23 +157,13 @@ export class Toolbar {
     const toolBtns = (
       [
         ["pen", "画笔", "pen"],
+        ["highlighter", "荧光笔", "highlighter"],
         ["arrow", "箭头", "arrow"],
+        ["rect", "矩形", "rect"],
+        ["ellipse", "圆形", "ellipse"],
         ["line", "直线", "line"],
         ["laser", "激光笔", "laser"],
-      ] as const
-    )
-      .map(
-        ([id, label, icon]) =>
-          `<button class="mk-btn mk-icon-btn" data-tool="${id}" title="${label}">${ICON(
-            icon,
-          )}<span>${label}</span></button>`,
-      )
-      .join("");
-
-    const shapeBtns = (
-      [
-        ["rect", "矩形", "rect"],
-        ["ellipse", "椭圆", "ellipse"],
+        ["text", "文字", "text"],
         ["number", "序号", "number"],
       ] as const
     )
@@ -128,14 +175,11 @@ export class Toolbar {
       )
       .join("");
 
-    const swatches = PALETTE.map(
-      (c) =>
-        `<button class="mk-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`,
-    ).join("");
-
     return `
-      <div class="mk-row">
+      <div class="mk-row mk-row-main">
         <div class="mk-group">${modeBtns}</div>
+        <div class="mk-sep"></div>
+        <div class="mk-group">${toolBtns}</div>
         <div class="mk-sep"></div>
         <div class="mk-group">
           <button class="mk-btn mk-icon-btn" id="mk-undo" title="撤销 (⌘Z)">${ICON(
@@ -144,6 +188,9 @@ export class Toolbar {
           <button class="mk-btn mk-icon-btn" id="mk-redo" title="重做 (⌘⇧Z)">${ICON(
             "redo",
           )}<span>重做</span></button>
+        </div>
+        <div class="mk-sep"></div>
+        <div class="mk-group">
           <button class="mk-btn mk-icon-btn" id="mk-clear" title="清空所有标注">${ICON(
             "clear",
           )}<span>清空</span></button>
@@ -153,53 +200,106 @@ export class Toolbar {
         </div>
       </div>
 
-      <div class="mk-row">
-        <div class="mk-group">${toolBtns}</div>
-        <div class="mk-sep"></div>
-        <div class="mk-group">${shapeBtns}</div>
-      </div>
-
-      <div class="mk-row mk-row-style">
-        <div class="mk-field">
-          ${ICON("palette")}
-          <span class="mk-field-label">颜色</span>
-          <div class="mk-swatches">${swatches}
-            <input class="mk-color" id="mk-color" type="color" title="自定义颜色" />
-          </div>
-        </div>
-
-        <div class="mk-sep"></div>
-
-        <div class="mk-field">
-          ${ICON("width")}
-          <span class="mk-field-label">粗细</span>
-          <div class="mk-field-ctl">
-            <input class="mk-range" id="mk-width" type="range" min="1" max="30" step="1" />
-            <span class="mk-value" id="mk-width-val">4</span>
-          </div>
-        </div>
-
-        <div class="mk-field">
-          ${ICON("fontsize")}
-          <span class="mk-field-label">字号</span>
-          <div class="mk-field-ctl">
-            <input class="mk-range" id="mk-font" type="range" min="10" max="72" step="1" />
-            <span class="mk-value" id="mk-font-val">22</span>
-          </div>
-        </div>
-
-        <div class="mk-sep"></div>
-
-        <div class="mk-field">
-          ${ICON("fill")}
-          <span class="mk-field-label">填充</span>
-          <div class="mk-field-ctl">
-            <label class="mk-check"><input type="checkbox" id="mk-fill-toggle" /><span>开启</span></label>
-            <input class="mk-color" id="mk-fill" type="color" title="填充颜色" />
-          </div>
-        </div>
-      </div>`;
+      <div class="mk-row mk-row-style"></div>`;
   }
+
+  // ------------------------------------------------------------ 动态样式行
+
+  /** 根据当前工具重建样式行 */
+  private renderFields() {
+    const defs = TOOL_FIELDS[this.engine.tool] ?? TOOL_FIELDS.pen;
+    this.fieldsRow.innerHTML = defs.map((d) => this.fieldMarkup(d)).join("");
+    this.bindFields();
+  }
+
+  private fieldMarkup(def: FieldDef): string {
+    switch (def.key) {
+      case "color":
+      case "fontColor": {
+        const swatches = PALETTE.map(
+          (c) =>
+            `<button class="mk-swatch" data-swatch="${c}" data-bind="${def.key}" style="background:${c}" title="${c}"></button>`,
+        ).join("");
+        const cur = def.key === "color" ? this.style.color : this.style.fontColor;
+        return `<div class="mk-field">
+          <span class="mk-field-label">${def.label}</span>
+          <div class="mk-field-ctl">
+            <div class="mk-swatches mk-swatches-row">${swatches}</div>
+            <input class="mk-color" data-bind="${def.key}" type="color" value="${cur}" title="自定义颜色" />
+          </div>
+        </div>`;
+      }
+      case "width":
+      case "fontSize": {
+        const isWidth = def.key === "width";
+        const cur = isWidth ? this.style.width : this.style.fontSize;
+        const max = isWidth ? 30 : 72;
+        return `<div class="mk-field">
+          <span class="mk-field-label">${def.label}</span>
+          <div class="mk-field-ctl">
+            <input class="mk-range" data-bind="${def.key}" type="range" min="1" max="${max}" step="1" value="${cur}" />
+            <span class="mk-value">${Math.round(cur)}</span>
+          </div>
+        </div>`;
+      }
+      case "fill": {
+        const cur = this.style.fill ?? this.style.color;
+        return `<div class="mk-field">
+          <span class="mk-field-label">${def.label}</span>
+          <div class="mk-field-ctl">
+            <label class="mk-check"><input type="checkbox" data-bind="fill" ${
+              this.style.fill ? "checked" : ""
+            }/><span>开启</span></label>
+            <input class="mk-color" data-bind="fillColor" type="color" value="${cur}" title="填充颜色" />
+          </div>
+        </div>`;
+      }
+    }
+  }
+
+  private bindFields() {
+    this.fieldsRow
+      .querySelectorAll<HTMLButtonElement>("[data-swatch]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.bind as "color" | "fontColor";
+          this.applyStyle({ [key]: btn.dataset.swatch } as Partial<Style>);
+        });
+      });
+
+    this.fieldsRow
+      .querySelectorAll<HTMLInputElement>("input[type=color]")
+      .forEach((input) => {
+        input.addEventListener("input", () => {
+          const bind = input.dataset.bind;
+          if (bind === "fillColor") {
+            this.applyStyle({ fill: input.value });
+          } else if (bind === "color" || bind === "fontColor") {
+            this.applyStyle({ [bind]: input.value } as Partial<Style>);
+          }
+        });
+      });
+
+    this.fieldsRow
+      .querySelectorAll<HTMLInputElement>("input[type=range]")
+      .forEach((input) => {
+        input.addEventListener("input", () => {
+          const key = input.dataset.bind as "width" | "fontSize";
+          this.applyStyle({ [key]: Number(input.value) } as Partial<Style>);
+        });
+      });
+
+    const fillToggle = this.fieldsRow.querySelector<HTMLInputElement>(
+      'input[type=checkbox][data-bind="fill"]',
+    );
+    fillToggle?.addEventListener("change", () => {
+      this.applyStyle({
+        fill: fillToggle.checked ? this.style.fill ?? this.style.color : null,
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ 事件绑定
 
   private bind() {
     this.el.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
@@ -216,39 +316,10 @@ export class Toolbar {
       btn.addEventListener("click", () => {
         this.engine.setTool(btn.dataset.tool as Tool);
         this.syncTool();
+        // 样式行随工具变化
+        this.renderFields();
+        this.syncStyle();
       });
-    });
-
-    this.el.querySelectorAll<HTMLButtonElement>("[data-color]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.applyStyle({ color: btn.dataset.color as string });
-      });
-    });
-
-    const width = this.el.querySelector<HTMLInputElement>("#mk-width")!;
-    width.addEventListener("input", () => {
-      this.applyStyle({ width: Number(width.value) });
-    });
-
-    const font = this.el.querySelector<HTMLInputElement>("#mk-font")!;
-    font.addEventListener("input", () => {
-      this.applyStyle({ fontSize: Number(font.value) });
-    });
-
-    const color = this.el.querySelector<HTMLInputElement>("#mk-color")!;
-    color.addEventListener("input", () => this.applyStyle({ color: color.value }));
-
-    const fillToggle = this.el.querySelector<HTMLInputElement>("#mk-fill-toggle")!;
-    fillToggle.addEventListener("change", () => {
-      this.applyStyle({
-        fill: fillToggle.checked ? this.style.fill ?? this.style.color : null,
-      });
-    });
-
-    const fill = this.el.querySelector<HTMLInputElement>("#mk-fill")!;
-    fill.addEventListener("input", () => {
-      this.applyStyle({ fill: fill.value });
-      fillToggle.checked = true;
     });
 
     this.el.querySelector("#mk-undo")!.addEventListener("click", () => {
@@ -314,6 +385,8 @@ export class Toolbar {
     this.el.addEventListener("pointerup", stop);
     this.el.addEventListener("pointercancel", stop);
   }
+
+  // ------------------------------------------------------------ 状态同步
 
   private applyStyle(patch: Partial<Style>) {
     this.style = { ...this.style, ...patch };
@@ -388,26 +461,41 @@ export class Toolbar {
   }
 
   syncStyle() {
-    const width = this.el.querySelector<HTMLInputElement>("#mk-width")!;
-    const font = this.el.querySelector<HTMLInputElement>("#mk-font")!;
-    const color = this.el.querySelector<HTMLInputElement>("#mk-color")!;
-    const fill = this.el.querySelector<HTMLInputElement>("#mk-fill")!;
-    const fillToggle = this.el.querySelector<HTMLInputElement>("#mk-fill-toggle")!;
+    this.fieldsRow
+      .querySelectorAll<HTMLInputElement>("input[type=range]")
+      .forEach((input) => {
+        const key = input.dataset.bind as "width" | "fontSize";
+        const cur = key === "width" ? this.style.width : this.style.fontSize;
+        if (document.activeElement !== input) input.value = String(cur);
+        const label = input.parentElement?.querySelector(".mk-value");
+        if (label) label.textContent = String(Math.round(cur));
+      });
 
-    width.value = String(this.style.width);
-    font.value = String(this.style.fontSize);
-    color.value = this.style.color;
-    fill.value = this.style.fill ?? this.style.color;
-    fillToggle.checked = !!this.style.fill;
+    this.fieldsRow
+      .querySelectorAll<HTMLInputElement>("input[type=color]")
+      .forEach((input) => {
+        const bind = input.dataset.bind;
+        const cur =
+          bind === "fillColor"
+            ? (this.style.fill ?? this.style.color)
+            : bind === "fontColor"
+              ? this.style.fontColor
+              : this.style.color;
+        if (document.activeElement !== input) input.value = cur;
+      });
 
-    this.el.querySelector("#mk-width-val")!.textContent = String(this.style.width);
-    this.el.querySelector("#mk-font-val")!.textContent = String(this.style.fontSize);
+    const fillToggle = this.fieldsRow.querySelector<HTMLInputElement>(
+      'input[type=checkbox][data-bind="fill"]',
+    );
+    if (fillToggle) fillToggle.checked = !!this.style.fill;
 
-    this.el
-      .querySelectorAll<HTMLButtonElement>("[data-color]")
-      .forEach((b) =>
-        b.classList.toggle("active", b.dataset.color === this.style.color),
-      );
+    this.fieldsRow
+      .querySelectorAll<HTMLButtonElement>("[data-swatch]")
+      .forEach((b) => {
+        const key = b.dataset.bind as "color" | "fontColor";
+        const current = key === "color" ? this.style.color : this.style.fontColor;
+        b.classList.toggle("active", b.dataset.swatch === current);
+      });
   }
 
   syncTool() {

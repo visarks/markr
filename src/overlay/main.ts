@@ -9,7 +9,7 @@ const root = document.getElementById("app") as HTMLElement;
 
 const HINTS: Record<Mode, string> = {
   draw:
-    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 按住 Shift 画正方形/正圆 · Esc 退出标注 · ⌘⇧P 穿透 · ⌘⇧S 选取",
+    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 矩形按 Shift 画正方形 · 圆形按 Shift 画椭圆 · Esc 退出标注 · ⌘⇧P 穿透 · ⌘⇧S 选取",
   pass:
     "穿透模式：鼠标事件已穿透到下层应用，可直接操作其它程序 · 鼠标移到上方工具栏即可点击切换模式 · ⌘⇧P 返回 · Esc 退出",
   select:

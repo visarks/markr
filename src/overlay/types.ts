@@ -4,6 +4,7 @@ export type Mode = "draw" | "pass" | "select";
 /** 标注工具 */
 export type Tool =
   | "pen"
+  | "highlighter"
   | "arrow"
   | "line"
   | "laser"

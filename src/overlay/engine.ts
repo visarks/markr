@@ -227,6 +227,23 @@ export class Engine {
         g.appendChild(this.hitStroke(pathOf(el.pts ?? []), 16));
         break;
       }
+      case "highlighter": {
+        // 荧光笔：粗、半透明、multiply 混合，覆盖在内容上像真实荧光笔
+        if (el.pts && el.pts.length >= 2) {
+          const path = svg("path", {
+            d: pathOf(el.pts),
+            fill: "none",
+            stroke: withAlpha(el.stroke, 0.45),
+            "stroke-width": Math.min(64, Math.max(14, el.width * 3.5)),
+            "stroke-linecap": "butt",
+            "stroke-linejoin": "round",
+          });
+          path.setAttribute("style", "mix-blend-mode: multiply");
+          g.appendChild(path);
+        }
+        g.appendChild(this.hitStroke(pathOf(el.pts ?? []), 20));
+        break;
+      }
       case "line": {
         g.appendChild(
           svg("line", {
@@ -551,7 +568,8 @@ export class Engine {
       const el = this.els[i];
       switch (el.type) {
         case "pen":
-        case "laser": {
+        case "laser":
+        case "highlighter": {
           const pts = el.pts ?? [];
           for (let j = 1; j < pts.length; j++) {
             if (distToSegment(p, pts[j - 1], pts[j]) <= tol) {
@@ -759,7 +777,7 @@ export class Engine {
 
     if (d.kind === "draw") {
       const el = d.el;
-      if (el.type === "pen" || el.type === "laser") {
+      if (el.type === "pen" || el.type === "laser" || el.type === "highlighter") {
         const pts = el.pts ?? [];
         const last = pts[pts.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 1.2) {
@@ -773,9 +791,11 @@ export class Engine {
       } else {
         el.x2 = pt.x;
         el.y2 = pt.y;
-        if (e.shiftKey) {
-          if (el.type === "rect") this.snapSquare(el);
-          else if (el.type === "ellipse") this.snapCircle(el);
+        if (el.type === "rect") {
+          if (e.shiftKey) this.snapSquare(el);
+        } else if (el.type === "ellipse") {
+          // 默认绘制正圆，按住 Shift 则按包围盒画椭圆
+          if (!e.shiftKey) this.snapCircle(el);
         }
       }
       this.syncNode(el);
@@ -844,7 +864,7 @@ export class Engine {
     if (!d) return;
     if (d.kind === "draw") {
       const el = d.el;
-      if (el.type === "pen" || el.type === "laser") {
+      if (el.type === "pen" || el.type === "laser" || el.type === "highlighter") {
         const pts = el.pts ?? [];
         if (pts.length < 2) {
           this.els = this.els.filter((x) => x.id !== el.id);
@@ -866,13 +886,18 @@ export class Engine {
   }
 
   private snapCircle(el: MarkEl) {
-    const r = Math.max(Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1)) / 2;
-    const cx = (el.x1 + el.x2) / 2;
-    const cy = (el.y1 + el.y2) / 2;
-    el.x1 = cx - r;
-    el.y1 = cy - r;
-    el.x2 = cx + r;
-    el.y2 = cy + r;
+    // 取包围盒短边为直径并居中，得到正圆
+    const x1 = Math.min(el.x1, el.x2);
+    const x2 = Math.max(el.x1, el.x2);
+    const y1 = Math.min(el.y1, el.y2);
+    const y2 = Math.max(el.y1, el.y2);
+    const d = Math.min(x2 - x1, y2 - y1);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    el.x1 = cx - d / 2;
+    el.y1 = cy - d / 2;
+    el.x2 = cx + d / 2;
+    el.y2 = cy + d / 2;
   }
 
   private translate(el: MarkEl, dx: number, dy: number) {
@@ -1102,7 +1127,7 @@ export class Engine {
       y1: pt.y,
       x2: pt.x,
       y2: pt.y,
-      pts: tool === "pen" || tool === "laser" ? [pt] : undefined,
+      pts: tool === "pen" || tool === "laser" || tool === "highlighter" ? [pt] : undefined,
       stroke: this.style.color,
       width: this.style.width,
       fill: this.style.fill,
@@ -1458,6 +1483,18 @@ function distToRectBorder(
     return Math.min(p.x - x1, x2 - p.x, p.y - y1, y2 - p.y);
   }
   return Math.hypot(dx, dy);
+}
+
+/** 给十六进制颜色加透明度 */
+function withAlpha(hex: string, alpha: number): string {
+  let h = hex.replace("#", "").trim();
+  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+  if (h.length !== 6) return hex;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return hex;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function pathOf(pts: Pt[]): string {
