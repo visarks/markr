@@ -185,6 +185,18 @@ export class Engine {
   // ------------------------------------------------------------ 渲染
 
   private render() {
+    this.buildScene();
+    // SVG 实际排版与 canvas 度量可能有偏差（字体回退、字重、描边），
+    // 量测一次真实尺寸后再重建，保证命中区与选中框完全贴合文字。
+    if (this.measureTextNodes()) {
+      this.buildScene();
+    }
+    this.applySelection();
+    this.renderSelection();
+    this.hooks.onChange?.();
+  }
+
+  private buildScene() {
     this.scene.replaceChildren();
     this.nodes.clear();
     for (const el of this.els) {
@@ -192,9 +204,42 @@ export class Engine {
       this.nodes.set(el.id, node);
       this.scene.appendChild(node);
     }
-    this.applySelection();
-    this.renderSelection();
-    this.hooks.onChange?.();
+  }
+
+  /** 量测文字节点的实际渲染尺寸，返回尺寸是否发生变化 */
+  private measureTextNodes(): boolean {
+    let changed = false;
+    for (const el of this.els) {
+      if (el.type !== "text" && el.type !== "number") continue;
+      const g = this.nodes.get(el.id);
+      if (!g) continue;
+      const target = (
+        el.type === "number"
+          ? g.querySelector('[data-part="label"] text')
+          : g.querySelector("text")
+      ) as SVGTextElement | null;
+      if (!target) continue;
+      let b: DOMRect;
+      try {
+        b = target.getBBox();
+      } catch {
+        continue;
+      }
+      if (!b.width && !b.height) continue;
+      // 白色描边会向外扩展，量测时一并计入
+      const pad = Math.max(2, el.width);
+      const w = b.width + pad;
+      const h = b.height + pad;
+      if (
+        Math.abs((el.measuredW ?? -1) - w) > 0.5 ||
+        Math.abs((el.measuredH ?? -1) - h) > 0.5
+      ) {
+        el.measuredW = w;
+        el.measuredH = h;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private syncNode(el: MarkEl) {
@@ -507,6 +552,7 @@ export class Engine {
   }
 
   private textHeight(el: MarkEl): number {
+    if (el.measuredH !== undefined) return el.measuredH;
     const lines =
       el.lines ??
       this.wrap(el.text ?? "", el.fontSize, el.wrapW ?? TEXT_BOX_WIDTH);
@@ -515,8 +561,9 @@ export class Engine {
 
   /** 文本实际占用宽度（用于命中区域计算） */
   private textWidth(el: MarkEl): number {
+    if (el.measuredW !== undefined) return el.measuredW;
     const ctx = this.measureCtx;
-    ctx.font = `${el.fontSize}px ${FONT_STACK}`;
+    ctx.font = `600 ${el.fontSize}px ${FONT_STACK}`;
     const lines =
       el.lines ??
       this.wrap(el.text ?? "", el.fontSize, el.wrapW ?? TEXT_BOX_WIDTH);
@@ -527,7 +574,7 @@ export class Engine {
 
   private wrap(text: string, fontSize: number, maxWidth: number): string[] {
     const ctx = this.measureCtx;
-    ctx.font = `${fontSize}px ${FONT_STACK}`;
+    ctx.font = `600 ${fontSize}px ${FONT_STACK}`;
     const out: string[] = [];
     for (const para of text.split("\n")) {
       if (para === "") {

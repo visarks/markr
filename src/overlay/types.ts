@@ -39,6 +39,9 @@ export interface MarkEl {
   wrapW?: number;
   /** 文字对齐：left = 左对齐（序号说明），center = 以锚点水平居中 */
   align?: "left" | "center";
+  /** 文字在 SVG 中实际渲染出来的尺寸（比 canvas 度量更准确） */
+  measuredW?: number;
+  measuredH?: number;
   /** 序号 */
   num?: number;
   /** 描边颜色 */
