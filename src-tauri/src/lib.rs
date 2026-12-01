@@ -181,6 +181,32 @@ fn show_overlay(app: &AppHandle) {
     if let Some(m) = app.get_webview_window(MAIN_LABEL) {
         let _ = m.hide();
     }
+    activate_app();
+}
+
+/// 把应用激活到前台（macOS），避免主面板被其它窗口挡住
+#[cfg(target_os = "macos")]
+fn activate_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let ns_app = NSApplication::sharedApplication(mtm);
+        // macOS 14+ 推荐使用 activate
+        ns_app.activate();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn activate_app() {}
+
+/// 显示主控制面板并置于前台
+fn show_main_panel(app: &AppHandle) {
+    if let Some(m) = app.get_webview_window(MAIN_LABEL) {
+        let _ = m.show();
+        let _ = m.unminimize();
+        let _ = m.set_focus();
+    }
+    activate_app();
 }
 
 fn hide_overlay(app: &AppHandle) {
@@ -190,10 +216,7 @@ fn hide_overlay(app: &AppHandle) {
         let _ = w.emit("overlay:close", ());
     }
     set_mode(app, Mode::Draw);
-    if let Some(m) = app.get_webview_window(MAIN_LABEL) {
-        let _ = m.show();
-        let _ = m.set_focus();
-    }
+    show_main_panel(app);
 }
 
 // ---------------------------------------------------------------- 命令
@@ -237,6 +260,80 @@ fn get_mode(state: State<AppState>) -> String {
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+/// 菜单栏（托盘）图标
+fn setup_tray(app: &AppHandle) {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let open = MenuItem::with_id(app, "open", "开始标注", true, None::<&str>)
+        .expect("创建菜单项失败");
+    let panel = MenuItem::with_id(app, "panel", "显示控制面板", true, None::<&str>)
+        .expect("创建菜单项失败");
+    let quit = PredefinedMenuItem::quit(app, Some("退出 markr")).unwrap();
+    let sep = PredefinedMenuItem::separator(app).unwrap();
+    let menu = Menu::with_items(app, &[&open, &panel, &sep, &quit])
+        .expect("创建菜单失败");
+
+    let builder = TrayIconBuilder::with_id("markr-tray")
+        .menu(&menu)
+        .icon(tray_icon())
+        .icon_as_template(true)
+        .tooltip("markr · 屏幕标注工具")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => {
+                show_overlay(app);
+            }
+            "panel" => {
+                show_main_panel(app);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // macOS 左键点击托盘图标 → 直接唤起标注层
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                show_overlay(app);
+            }
+        });
+
+    let _ = builder.build(app);
+}
+
+/// 菜单栏图标：圆角选框（模板图，macOS 自动适配深浅色）
+fn tray_icon() -> tauri::image::Image<'static> {
+    const S: usize = 32;
+    let mut px = vec![0u8; S * S * 4];
+    for y in 0..S {
+        for x in 0..S {
+            let edge = x < 3 || x >= S - 3 || y < 3 || y >= S - 3;
+            // 四个角切角，像一个选框
+            let corner = (x < 6 && y < 6)
+                || (x >= S - 6 && y < 6)
+                || (x < 6 && y >= S - 6)
+                || (x >= S - 6 && y >= S - 6);
+            if edge && !corner {
+                let i = (y * S + x) * 4;
+                px[i] = 0;
+                px[i + 1] = 0;
+                px[i + 2] = 0;
+                px[i + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(px, S as u32, S as u32)
+}
+
+/// 把主控制面板叫到前台（供前端在窗口加载完成后调用）
+#[tauri::command]
+fn show_panel(app: AppHandle) {
+    show_main_panel(&app);
 }
 
 /// 前端上报工具栏在窗口内的矩形，供穿透模式判断鼠标是否悬停在工具栏上
@@ -332,6 +429,12 @@ pub fn run() {
                 }
             });
 
+            // 启动时把主控制面板置于前台，避免启动后找不到窗口
+            show_main_panel(app.handle());
+
+            // 菜单栏常驻图标：随时可以唤起标注层 / 找回控制面板
+            setup_tray(app.handle());
+
             // 覆盖全屏的透明标注层
             WebviewWindowBuilder::new(
                 &handle,
@@ -361,6 +464,7 @@ pub fn run() {
             get_mode,
             quit_app,
             set_toolbar_rect,
+            show_panel,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");
@@ -377,11 +481,9 @@ pub fn run() {
             ..
         } = event
         {
-            if !has_visible_windows {
-                if let Some(m) = app.get_webview_window(MAIN_LABEL) {
-                    let _ = m.show();
-                }
-            }
+            // 点击 Dock 图标时，把主控制面板叫到前台
+            let _ = has_visible_windows;
+            show_main_panel(app);
         }
     });
 }

@@ -138,3 +138,6 @@ function bind() {
 
 bind();
 void load();
+
+// 窗口加载完成后把面板叫到前台，避免被其它窗口挡住
+void invoke("show_panel").catch(() => undefined);
