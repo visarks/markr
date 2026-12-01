@@ -52,7 +52,7 @@ const TYPE_LABEL: Record<string, string> = {
   laser: "激光笔",
   text: "文字",
   number: "序号",
-  ellipse: "圆形",
+  ellipse: "椭圆",
   rect: "矩形",
 };
 
@@ -160,7 +160,7 @@ export class Toolbar {
         ["highlighter", "荧光笔", "highlighter"],
         ["arrow", "箭头", "arrow"],
         ["rect", "矩形", "rect"],
-        ["ellipse", "圆形", "ellipse"],
+        ["ellipse", "椭圆", "ellipse"],
         ["line", "直线", "line"],
         ["laser", "激光笔", "laser"],
         ["text", "文字", "text"],
@@ -314,6 +314,13 @@ export class Toolbar {
 
     this.el.querySelectorAll<HTMLButtonElement>("[data-tool]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        // 在穿透 / 选取模式下点选画笔类工具时，自动切回标记模式
+        if (this.engine.mode === "pass" || this.engine.mode === "select") {
+          this.engine.setMode("draw");
+          this.engine.select(null);
+          void invoke("set_mode_cmd", { mode: "draw" }).catch(() => undefined);
+          this.syncMode("draw");
+        }
         this.engine.setTool(btn.dataset.tool as Tool);
         this.syncTool();
         // 样式行随工具变化
@@ -412,10 +419,14 @@ export class Toolbar {
   }
 
   /** 同步选中状态 */
-  syncSelection(el: MarkEl | null) {
+  syncSelection(el: MarkEl | null, count = 1) {
     const badge = this.el.querySelector("#mk-sel");
     if (badge) {
-      badge.textContent = el ? `已选中：${TYPE_LABEL[el.type]}` : "未选中";
+      badge.textContent = el
+        ? count > 1
+          ? `已选中 ${count} 个标注`
+          : `已选中：${TYPE_LABEL[el.type]}`
+        : "未选中";
       badge.classList.toggle("active", !!el);
     }
     if (el) {

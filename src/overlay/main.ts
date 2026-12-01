@@ -22,7 +22,7 @@ const engine = new Engine(root, {
     toolbar.setHint(HINTS[mode] ?? HINTS.draw);
   },
   onToolChange: () => toolbar.syncTool(),
-  onSelect: (el) => toolbar.syncSelection(el),
+  onSelect: (el, count) => toolbar.syncSelection(el, count),
   onChange: () => toolbar.syncHistory(),
 });
 

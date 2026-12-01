@@ -51,7 +51,8 @@ const HANDLE_CURSOR: Record<Handle, string> = {
 type DragState =
   | null
   | { kind: "draw"; el: MarkEl }
-  | { kind: "move"; el: MarkEl; ox: number; oy: number }
+  | { kind: "move"; ids: string[]; ox: number; oy: number }
+  | { kind: "marquee"; x0: number; y0: number }
   | { kind: "part"; el: MarkEl; part: "badge" | "label"; ox: number; oy: number }
   | {
       kind: "resize";
@@ -85,7 +86,7 @@ export interface EngineHooks {
   onToolChange?: (tool: Tool) => void;
   onStyleChange?: (style: Style) => void;
   onSeqChange?: (seq: number) => void;
-  onSelect?: (el: MarkEl | null) => void;
+  onSelect?: (el: MarkEl | null, count: number) => void;
 }
 
 /**
@@ -102,10 +103,15 @@ export class Engine {
   mode: Mode = "draw";
   tool: Tool = "pen";
   style: Style = { ...DEFAULT_STYLE };
-  selectedId: string | null = null;
+  selectedIds: string[] = [];
 
   private seq = 0;
   private drag: DragState = null;
+  /** 框选矩形 */
+  private marquee: { x0: number; y0: number; x1: number; y1: number } | null =
+    null;
+  /** 标记模式下悬停的元素（用于显示可拖动边框） */
+  private hoverId: string | null = null;
   private lasers: LaserStroke[] = [];
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -204,7 +210,7 @@ export class Engine {
 
   private applySelection() {
     for (const [id, node] of this.nodes) {
-      node.classList.toggle("mk-selected", id === this.selectedId);
+      node.classList.toggle("mk-selected", this.selectedIds.includes(id));
     }
   }
 
@@ -355,11 +361,13 @@ export class Engine {
       }
       case "text": {
         g.appendChild(this.textNode(el, el.x1, el.y1, el.text ?? ""));
+        const tw = this.textWidth(el);
+        const tx = el.align === "center" ? el.x1 - tw / 2 : el.x1;
         g.appendChild(
           svg("rect", {
-            x: el.x1 - 4,
+            x: tx - 4,
             y: el.y1 - 4,
-            width: this.textWidth(el) + 8,
+            width: tw + 8,
             height: this.textHeight(el) + 8,
             fill: "transparent",
             "data-hit": "1",
@@ -443,9 +451,11 @@ export class Engine {
   }
 
   private textNode(el: MarkEl, x: number, y: number, text: string): SVGTextElement {
+    const centered = el.align === "center";
     const t = svg("text", {
       x,
       y,
+      "text-anchor": centered ? "middle" : "start",
       fill: el.fontColor,
       "font-size": el.fontSize,
       "font-family": FONT_STACK,
@@ -697,11 +707,16 @@ export class Engine {
 
       const hit = this.hitInfo(e);
       if (!hit) {
-        this.select(null);
-        this.drag = null;
+        // 空白处按下 → 框选（拉框选中内部所有标注）
+        this.drag = { kind: "marquee", x0: pt.x, y0: pt.y };
+        this.marquee = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y };
+        this.renderSelection();
         return;
       }
-      this.select(hit.el.id);
+      // 点到已选中的元素时保持多选，便于整体拖动
+      if (!this.selectedIds.includes(hit.el.id)) {
+        this.select(hit.el.id);
+      }
       if (hit.el.type === "number" && hit.part) {
         this.drag = {
           kind: "part",
@@ -711,7 +726,12 @@ export class Engine {
           oy: pt.y,
         };
       } else {
-        this.drag = { kind: "move", el: hit.el, ox: pt.x, oy: pt.y };
+        this.drag = {
+          kind: "move",
+          ids: [...this.selectedIds],
+          ox: pt.x,
+          oy: pt.y,
+        };
       }
       this.pushUndo();
       return;
@@ -719,6 +739,26 @@ export class Engine {
 
     // 绘制模式
     if (this.tool === "text") {
+      // 点到已有文字：边框上 → 拖动，内部 → 再次编辑
+      const hit = this.hitAt(pt, 12);
+      if (hit) {
+        const target = this.els.find((x) => x.id === hit.id);
+        if (target && target.type === "text") {
+          if (this.onTextBorder(target, pt)) {
+            this.select(target.id);
+            this.pushUndo();
+            this.drag = {
+              kind: "move",
+              ids: [target.id],
+              ox: pt.x,
+              oy: pt.y,
+            };
+          } else {
+            this.startEdit(target, "text", false);
+          }
+          return;
+        }
+      }
       this.createText(pt);
       return;
     }
@@ -749,9 +789,30 @@ export class Engine {
       if (hit) {
         const target = this.els.find((x) => x.id === hit.id);
         if (target) {
+          // 文字：点在边框上 → 拖动；点在内部 → 再次进入编辑
+          if (target.type === "text") {
+            if (this.onTextBorder(target, pt)) {
+              this.select(target.id);
+              this.pushUndo();
+              this.drag = {
+                kind: "move",
+                ids: [target.id],
+                ox: pt.x,
+                oy: pt.y,
+              };
+            } else {
+              this.startEdit(target, "text", false);
+            }
+            return;
+          }
           this.select(target.id);
           this.pushUndo();
-          this.drag = { kind: "move", el: target, ox: pt.x, oy: pt.y };
+          this.drag = {
+            kind: "move",
+            ids: [target.id],
+            ox: pt.x,
+            oy: pt.y,
+          };
           return;
         }
       }
@@ -794,8 +855,8 @@ export class Engine {
         if (el.type === "rect") {
           if (e.shiftKey) this.snapSquare(el);
         } else if (el.type === "ellipse") {
-          // 默认绘制正圆，按住 Shift 则按包围盒画椭圆
-          if (!e.shiftKey) this.snapCircle(el);
+          // 默认绘制椭圆，按住 Shift 则吸附为正圆
+          if (e.shiftKey) this.snapCircle(el);
         }
       }
       this.syncNode(el);
@@ -807,8 +868,22 @@ export class Engine {
       const dy = pt.y - d.oy;
       d.ox = pt.x;
       d.oy = pt.y;
-      this.translate(d.el, dx, dy);
-      this.syncNode(d.el);
+      for (const id of d.ids) {
+        const el = this.get(id);
+        if (!el) continue;
+        this.translate(el, dx, dy);
+        this.syncNode(el);
+      }
+      this.renderSelection();
+      return;
+    }
+
+    if (d.kind === "marquee") {
+      if (this.marquee) {
+        this.marquee.x1 = pt.x;
+        this.marquee.y1 = pt.y;
+      }
+      this.renderSelection();
       return;
     }
 
@@ -838,19 +913,21 @@ export class Engine {
 
   /** 悬停在已有标注上时显示移动光标，提示可以直接拖动 */
   private updateHoverCursor(p: { x: number; y: number }, alt: boolean) {
-    if (this.mode === "select") {
+    if (this.mode !== "draw") {
+      if (this.hoverId) {
+        this.hoverId = null;
+        this.renderSelection();
+      }
       this.svg.style.cursor = "default";
       return;
     }
-    if (this.mode === "pass") {
-      this.svg.style.cursor = "default";
-      return;
+    const hit = alt ? null : this.hitAt(p, 12);
+    const id = hit?.id ?? null;
+    if (id !== this.hoverId) {
+      this.hoverId = id;
+      this.renderSelection();
     }
-    const movable =
-      !alt && this.tool !== "text" && this.tool !== "number"
-        ? this.hitAt(p, 12)
-        : null;
-    this.svg.style.cursor = movable ? "move" : "crosshair";
+    this.svg.style.cursor = id ? "move" : "crosshair";
   }
 
   private onPointerUp(e: PointerEvent) {
@@ -862,6 +939,34 @@ export class Engine {
       /* ignore */
     }
     if (!d) return;
+    if (d.kind === "marquee") {
+      const m = this.marquee;
+      this.marquee = null;
+      if (m) {
+        const rx = Math.min(m.x0, m.x1);
+        const ry = Math.min(m.y0, m.y1);
+        const rw = Math.abs(m.x1 - m.x0);
+        const rh = Math.abs(m.y1 - m.y0);
+        if (rw > 3 || rh > 3) {
+          const ids = this.els
+            .filter((el) => {
+              const b = this.bboxOf(el);
+              return !(
+                b.x > rx + rw ||
+                b.x + b.w < rx ||
+                b.y > ry + rh ||
+                b.y + b.h < ry
+              );
+            })
+            .map((el) => el.id);
+          this.selectMany(ids);
+        } else {
+          this.select(null);
+        }
+      }
+      this.renderSelection();
+      return;
+    }
     if (d.kind === "draw") {
       const el = d.el;
       if (el.type === "pen" || el.type === "laser" || el.type === "highlighter") {
@@ -886,18 +991,14 @@ export class Engine {
   }
 
   private snapCircle(el: MarkEl) {
-    // 取包围盒短边为直径并居中，得到正圆
-    const x1 = Math.min(el.x1, el.x2);
-    const x2 = Math.max(el.x1, el.x2);
-    const y1 = Math.min(el.y1, el.y2);
-    const y2 = Math.max(el.y1, el.y2);
-    const d = Math.min(x2 - x1, y2 - y1);
-    const cx = (x1 + x2) / 2;
-    const cy = (y1 + y2) / 2;
-    el.x1 = cx - d / 2;
-    el.y1 = cy - d / 2;
-    el.x2 = cx + d / 2;
-    el.y2 = cy + d / 2;
+    // 以包围盒中心为圆心，取长短边的一半为半径，得到正圆
+    const r = Math.max(Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1)) / 2;
+    const cx = (el.x1 + el.x2) / 2;
+    const cy = (el.y1 + el.y2) / 2;
+    el.x1 = cx - r;
+    el.y1 = cy - r;
+    el.x2 = cx + r;
+    el.y2 = cy + r;
   }
 
   private translate(el: MarkEl, dx: number, dy: number) {
@@ -935,10 +1036,12 @@ export class Engine {
         return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
       }
       case "text": {
+        const w = this.textWidth(el);
+        const x = el.align === "center" ? el.x1 - w / 2 : el.x1;
         return {
-          x: el.x1,
+          x,
           y: el.y1,
-          w: this.textWidth(el),
+          w,
           h: this.textHeight(el),
         };
       }
@@ -1058,18 +1161,83 @@ export class Engine {
   /** 绘制选中态：虚线边框 + 缩放手柄 */
   private renderSelection() {
     this.selectionLayer.replaceChildren();
-    const el = this.selected;
-    if (!el || this.mode !== "select") return;
 
-    const box = this.bboxOf(el);
-    // 虚线框与真实包围盒重合，手柄落在真实角点上，
-    // 这样抓住手柄时不会出现「一按就跳一下」的偏移。
-    const x = box.x;
-    const y = box.y;
-    const w = box.w;
-    const h = box.h;
+    // 框选矩形
+    if (this.marquee) {
+      const m = this.marquee;
+      const x = Math.min(m.x0, m.x1);
+      const y = Math.min(m.y0, m.y1);
+      const w = Math.abs(m.x1 - m.x0);
+      const h = Math.abs(m.y1 - m.y0);
+      this.selectionLayer.appendChild(
+        svg("rect", {
+          x,
+          y,
+          width: w,
+          height: h,
+          fill: "rgba(10,132,255,0.12)",
+          stroke: "#0a84ff",
+          "stroke-width": 1.2,
+          "stroke-dasharray": "6 4",
+          "pointer-events": "none",
+        }),
+      );
+    }
 
-    // 白色实线外框，保证在浅色背景上也清晰可见
+    // 标记模式：鼠标悬停在文字上时显示可拖动边框
+    if (this.mode === "draw" && this.hoverId) {
+      const hovered = this.get(this.hoverId);
+      if (hovered && hovered.type === "text") {
+        this.drawDashedBox(this.bboxOf(hovered));
+      }
+    }
+
+    if (this.mode !== "select") return;
+    if (!this.selectedIds.length) return;
+
+    // 每个选中元素的边框
+    for (const id of this.selectedIds) {
+      const el = this.get(id);
+      if (!el) continue;
+      this.drawDashedBox(this.bboxOf(el));
+    }
+
+    // 多选时额外画一个整体包围盒
+    if (this.selectedIds.length > 1) {
+      this.drawDashedBox(this.groupBox());
+    }
+
+    // 单选时显示缩放手柄
+    if (this.selectedIds.length === 1) {
+      const el = this.get(this.selectedIds[0]);
+      if (!el) return;
+      const box = this.bboxOf(el);
+      // 虚线框与真实包围盒重合，手柄落在真实角点上，
+      // 这样抓住手柄时不会出现「一按就跳一下」的偏移。
+      for (const handle of HANDLES) {
+        const p = handlePoint(box.x, box.y, box.w, box.h, handle);
+        this.selectionLayer.appendChild(
+          svg("rect", {
+            x: p.x - 5,
+            y: p.y - 5,
+            width: 10,
+            height: 10,
+            rx: 2,
+            fill: "#ffffff",
+            stroke: "#0a84ff",
+            "stroke-width": 1.6,
+            "data-handle": handle,
+            class: "mk-handle",
+            style: `cursor:${HANDLE_CURSOR[handle]}`,
+          }),
+        );
+      }
+    }
+  }
+
+  /** 白色实线外框 + 蓝色虚线内框 */
+  private drawDashedBox(box: BBox) {
+    const { x, y, w, h } = box;
     this.selectionLayer.appendChild(
       svg("rect", {
         x,
@@ -1082,7 +1250,6 @@ export class Engine {
         "pointer-events": "none",
       }),
     );
-    // 蓝色虚线内框
     this.selectionLayer.appendChild(
       svg("rect", {
         x,
@@ -1096,25 +1263,47 @@ export class Engine {
         "pointer-events": "none",
       }),
     );
+  }
 
-    for (const handle of HANDLES) {
-      const p = handlePoint(x, y, w, h, handle);
-      this.selectionLayer.appendChild(
-        svg("rect", {
-          x: p.x - 5,
-          y: p.y - 5,
-          width: 10,
-          height: 10,
-          rx: 2,
-          fill: "#ffffff",
-          stroke: "#0a84ff",
-          "stroke-width": 1.6,
-          "data-handle": handle,
-          class: "mk-handle",
-          style: `cursor:${HANDLE_CURSOR[handle]}`,
-        }),
-      );
+  /** 所有选中元素的整体包围盒 */
+  private groupBox(): BBox {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const id of this.selectedIds) {
+      const el = this.get(id);
+      if (!el) continue;
+      const b = this.bboxOf(el);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
     }
+    if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 0, h: 0 };
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  }
+
+  /** 点是否落在文字的边框上（用于区分「拖动边框」与「进入编辑」） */
+  private onTextBorder(el: MarkEl, p: { x: number; y: number }): boolean {
+    const b = this.bboxOf(el);
+    // 边框判定带较窄，避免点击文字本身被误判为拖动边框
+    const tol = 6;
+    if (
+      p.x < b.x - tol ||
+      p.x > b.x + b.w + tol ||
+      p.y < b.y - tol ||
+      p.y > b.y + b.h + tol
+    ) {
+      return false;
+    }
+    const d = Math.min(
+      Math.abs(p.x - b.x),
+      Math.abs(p.x - (b.x + b.w)),
+      Math.abs(p.y - b.y),
+      Math.abs(p.y - (b.y + b.h)),
+    );
+    return d <= tol;
   }
 
   // ------------------------------------------------------------ 创建元素
@@ -1139,6 +1328,8 @@ export class Engine {
   private createText(pt: Pt) {
     this.pushUndo();
     const el = this.createEl("text", pt);
+    // 文字默认以点击位置为锚点水平居中
+    el.align = "center";
     this.els.push(el);
     this.render();
     this.startEdit(el, "text");
@@ -1159,15 +1350,26 @@ export class Engine {
 
   // ------------------------------------------------------------ 文字编辑
 
-  private startEdit(el: MarkEl, part: "text" | "label") {
+  private startEdit(el: MarkEl, part: "text" | "label", selectAll = true) {
     this.commitEdit();
     const ta = document.createElement("textarea");
     ta.className = "mk-editor";
     ta.spellcheck = false;
-    const x = part === "text" ? el.x1 : el.x2;
+    const centered = el.align === "center";
+    // 居中文字的编辑框同样以锚点水平居中
+    const x =
+      part === "text"
+        ? centered
+          ? el.x1 - (el.wrapW ?? TEXT_BOX_WIDTH) / 2
+          : el.x1
+        : el.x2;
     const y = part === "text" ? el.y1 : el.y2;
     ta.style.left = `${x}px`;
     ta.style.top = `${y}px`;
+    if (centered) {
+      ta.style.width = `${el.wrapW ?? TEXT_BOX_WIDTH}px`;
+      ta.style.textAlign = "center";
+    }
     ta.style.fontSize = `${el.fontSize}px`;
     ta.style.color = el.fontColor;
     ta.value = el.text ?? "";
@@ -1177,12 +1379,10 @@ export class Engine {
 
     ta.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
-      if (ev.key === "Enter" && !ev.shiftKey) {
+      // 回车直接换行（textarea 默认行为）；Esc 结束编辑
+      if (ev.key === "Escape") {
         ev.preventDefault();
         this.commitEdit();
-      } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        this.cancelEdit();
       }
     });
     ta.addEventListener("blur", () => this.commitEdit());
@@ -1194,7 +1394,11 @@ export class Engine {
     requestAnimationFrame(() => {
       if (this.editor !== ta) return;
       ta.focus();
-      ta.select();
+      if (selectAll) {
+        ta.select();
+      } else {
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
       ta.style.height = "auto";
       ta.style.height = `${ta.scrollHeight}px`;
     });
@@ -1226,60 +1430,67 @@ export class Engine {
     this.render();
   }
 
-  private cancelEdit() {
-    const editing = this.editing;
-    const ta = this.editor;
-    if (!editing || !ta) return;
-    this.editing = null;
-    this.editor = null;
-    ta.remove();
-    this.els = this.els.filter((x) => x.id !== editing.el.id);
-    this.render();
-  }
 
   /** 修改选中元素的样式（颜色、粗细、填充、字号等） */
   applyStyleToSelected(patch: Partial<Style>) {
-    const el = this.selected;
-    if (!el) return;
-    if (patch.color !== undefined) {
-      if (el.type === "text") {
-        el.fontColor = patch.color;
-      } else {
-        el.stroke = patch.color;
+    if (!this.selectedIds.length) return;
+    for (const id of this.selectedIds) {
+      const el = this.get(id);
+      if (!el) continue;
+      if (patch.color !== undefined) {
+        if (el.type === "text") {
+          el.fontColor = patch.color;
+        } else {
+          el.stroke = patch.color;
+        }
       }
+      if (patch.width !== undefined) el.width = patch.width;
+      if (patch.fill !== undefined) el.fill = patch.fill;
+      if (patch.fontSize !== undefined) el.fontSize = patch.fontSize;
+      if (patch.fontColor !== undefined) el.fontColor = patch.fontColor;
+      if (el.type === "text" || el.type === "number") {
+        el.lines = this.wrap(
+          el.text ?? "",
+          el.fontSize,
+          el.wrapW ?? TEXT_BOX_WIDTH,
+        );
+      }
+      this.syncNode(el);
     }
-    if (patch.width !== undefined) el.width = patch.width;
-    if (patch.fill !== undefined) el.fill = patch.fill;
-    if (patch.fontSize !== undefined) el.fontSize = patch.fontSize;
-    if (patch.fontColor !== undefined) el.fontColor = patch.fontColor;
-    if (el.type === "text" || el.type === "number") {
-      el.lines = this.wrap(
-        el.text ?? "",
-        el.fontSize,
-        el.wrapW ?? TEXT_BOX_WIDTH,
-      );
-    }
-    this.syncNode(el);
   }
 
   // ------------------------------------------------------------ 选择与移动
 
   select(id: string | null) {
-    this.selectedId = id;
+    this.selectedIds = id ? [id] : [];
     this.applySelection();
     this.renderSelection();
-    this.hooks.onSelect?.(this.selected);
+    this.hooks.onSelect?.(this.selected, this.selectedIds.length);
+  }
+
+  /** 一次选中多个标注（框选） */
+  selectMany(ids: string[]) {
+    this.selectedIds = [...ids];
+    this.applySelection();
+    this.renderSelection();
+    this.hooks.onSelect?.(this.selected, this.selectedIds.length);
+  }
+
+  /** 按 id 查找元素 */
+  get(id: string): MarkEl | undefined {
+    return this.els.find((e) => e.id === id);
   }
 
   get selected(): MarkEl | null {
-    return this.els.find((e) => e.id === this.selectedId) ?? null;
+    return this.els.find((e) => e.id === this.selectedIds[0]) ?? null;
   }
 
   deleteSelected() {
-    if (!this.selectedId) return;
+    if (!this.selectedIds.length) return;
     this.pushUndo();
-    this.els = this.els.filter((e) => e.id !== this.selectedId);
-    this.selectedId = null;
+    const ids = new Set(this.selectedIds);
+    this.els = this.els.filter((e) => !ids.has(e.id));
+    this.selectedIds = [];
     this.render();
   }
 
@@ -1296,7 +1507,7 @@ export class Engine {
     if (!last) return;
     this.redoStack.push(JSON.stringify(this.els));
     this.els = JSON.parse(last) as MarkEl[];
-    this.selectedId = null;
+    this.selectedIds = [];
     this.render();
   }
 
@@ -1305,7 +1516,7 @@ export class Engine {
     if (!next) return;
     this.undoStack.push(JSON.stringify(this.els));
     this.els = JSON.parse(next) as MarkEl[];
-    this.selectedId = null;
+    this.selectedIds = [];
     this.render();
   }
 
@@ -1321,7 +1532,7 @@ export class Engine {
     if (this.els.length === 0) return;
     this.pushUndo();
     this.els = [];
-    this.selectedId = null;
+    this.selectedIds = [];
     this.render();
   }
 
@@ -1347,15 +1558,19 @@ export class Engine {
         case "ArrowDown":
         case "ArrowLeft":
         case "ArrowRight": {
-          const el = this.selected;
-          if (!el) return;
+          if (!this.selectedIds.length) return;
           e.preventDefault();
           const dx =
             e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
           const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
           this.pushUndo();
-          this.translate(el, dx, dy);
-          this.syncNode(el);
+          for (const id of this.selectedIds) {
+            const el = this.get(id);
+            if (!el) continue;
+            this.translate(el, dx, dy);
+            this.syncNode(el);
+          }
+          this.renderSelection();
           return;
         }
         default:

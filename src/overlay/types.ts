@@ -37,6 +37,8 @@ export interface MarkEl {
   lines?: string[];
   /** 文字排版宽度（缩放后可变化） */
   wrapW?: number;
+  /** 文字对齐：left = 左对齐（序号说明），center = 以锚点水平居中 */
+  align?: "left" | "center";
   /** 序号 */
   num?: number;
   /** 描边颜色 */
