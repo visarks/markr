@@ -44,18 +44,6 @@ const PALETTE = [
   "#111111",
 ];
 
-const TYPE_LABEL: Record<string, string> = {
-  pen: "画笔",
-  highlighter: "荧光笔",
-  arrow: "箭头",
-  line: "直线",
-  laser: "激光笔",
-  text: "文字",
-  number: "序号",
-  ellipse: "椭圆",
-  rect: "矩形",
-};
-
 /** 样式字段 */
 type FieldKey = "color" | "width" | "fill" | "fontSize" | "fontColor";
 
@@ -71,34 +59,34 @@ interface FieldDef {
 const TOOL_FIELDS: Record<string, FieldDef[]> = {
   pen: [
     { key: "color", label: "颜色" },
-    { key: "width", label: "粗细" },
+    { key: "width", label: "线宽" },
   ],
   highlighter: [
     { key: "color", label: "颜色" },
-    { key: "width", label: "粗细" },
+    { key: "width", label: "线宽" },
   ],
   laser: [
     { key: "color", label: "颜色" },
-    { key: "width", label: "粗细" },
+    { key: "width", label: "线宽" },
   ],
   line: [
     { key: "color", label: "颜色" },
-    { key: "width", label: "粗细" },
+    { key: "width", label: "线宽" },
   ],
   arrow: [
     { key: "color", label: "颜色" },
-    { key: "width", label: "粗细" },
+    { key: "width", label: "线宽" },
     { key: "fill", label: "填充" },
   ],
   rect: [
-    { key: "color", label: "边框颜色" },
-    { key: "width", label: "粗细" },
-    { key: "fill", label: "填充颜色" },
+    { key: "color", label: "颜色" },
+    { key: "width", label: "线宽" },
+    { key: "fill", label: "填充" },
   ],
   ellipse: [
-    { key: "color", label: "边框颜色" },
-    { key: "width", label: "粗细" },
-    { key: "fill", label: "填充颜色" },
+    { key: "color", label: "颜色" },
+    { key: "width", label: "线宽" },
+    { key: "fill", label: "填充" },
   ],
   text: [
     { key: "fontColor", label: "文字颜色" },
@@ -202,7 +190,6 @@ export class Toolbar {
 
       <div class="mk-row mk-row-style">
         <div class="mk-fields"></div>
-        <span id="mk-sel" class="mk-badge">未选中</span>
       </div>`;
   }
 
@@ -248,11 +235,10 @@ export class Toolbar {
       case "fill": {
         const cur = this.style.fill ?? this.style.color;
         return `<div class="mk-field">
-          <span class="mk-field-label">${def.label}</span>
           <div class="mk-field-ctl">
             <label class="mk-check"><input type="checkbox" data-bind="fill" ${
               this.style.fill ? "checked" : ""
-            }/><span>开启</span></label>
+            }/><span>填充</span></label>
             <input class="mk-color" data-bind="fillColor" type="color" value="${cur}" title="填充颜色" />
           </div>
         </div>`;
@@ -420,17 +406,8 @@ export class Toolbar {
     };
   }
 
-  /** 同步选中状态 */
-  syncSelection(el: MarkEl | null, count = 1) {
-    const badge = this.el.querySelector("#mk-sel");
-    if (badge) {
-      badge.textContent = el
-        ? count > 1
-          ? `已选中 ${count} 个标注`
-          : `已选中：${TYPE_LABEL[el.type]}`
-        : "未选中";
-      badge.classList.toggle("active", !!el);
-    }
+  /** 同步选中状态：把选中标注的样式回填到样式行 */
+  syncSelection(el: MarkEl | null, _count = 1) {
     if (el) {
       const st = this.styleOf(el);
       if (st) this.style = st;
