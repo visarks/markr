@@ -221,40 +221,49 @@ export class Engine {
     }
   }
 
-  /** 量测文字节点的实际渲染尺寸，返回尺寸是否发生变化 */
+  /** 量测所有文字节点的实际渲染尺寸，返回尺寸是否发生变化 */
   private measureTextNodes(): boolean {
     let changed = false;
     for (const el of this.els) {
-      if (el.type !== "text" && el.type !== "number") continue;
-      const g = this.nodes.get(el.id);
-      if (!g) continue;
-      const target = (
-        el.type === "number"
-          ? g.querySelector('[data-part="label"] text')
-          : g.querySelector("text")
-      ) as SVGTextElement | null;
-      if (!target) continue;
-      let b: DOMRect;
-      try {
-        b = target.getBBox();
-      } catch {
-        continue;
-      }
-      if (!b.width && !b.height) continue;
-      // 白色描边会向外扩展，量测时一并计入
-      const pad = Math.max(2, el.width);
-      const w = b.width + pad;
-      const h = b.height + pad;
-      if (
-        Math.abs((el.measuredW ?? -1) - w) > 0.5 ||
-        Math.abs((el.measuredH ?? -1) - h) > 0.5
-      ) {
-        el.measuredW = w;
-        el.measuredH = h;
-        changed = true;
-      }
+      if (this.measureEl(el)) changed = true;
     }
     return changed;
+  }
+
+  /**
+   * 量测单个文字元素的实际渲染尺寸。
+   * 缩放 / 改字号后必须重新量测，否则选中框与手柄会停留在旧尺寸上。
+   */
+  private measureEl(el: MarkEl): boolean {
+    if (el.type !== "text" && el.type !== "number") return false;
+    const g = this.nodes.get(el.id);
+    if (!g) return false;
+    const target = (
+      el.type === "number"
+        ? g.querySelector('[data-part="label"] text')
+        : g.querySelector("text")
+    ) as SVGTextElement | null;
+    if (!target) return false;
+    let b: DOMRect;
+    try {
+      b = target.getBBox();
+    } catch {
+      return false;
+    }
+    if (!b.width && !b.height) return false;
+    // 白色描边会向外扩展，量测时一并计入
+    const pad = Math.max(2, el.width);
+    const w = b.width + pad;
+    const h = b.height + pad;
+    if (
+      Math.abs((el.measuredW ?? -1) - w) > 0.5 ||
+      Math.abs((el.measuredH ?? -1) - h) > 0.5
+    ) {
+      el.measuredW = w;
+      el.measuredH = h;
+      return true;
+    }
+    return false;
   }
 
   private syncNode(el: MarkEl) {
@@ -263,6 +272,8 @@ export class Engine {
     const node = this.buildNode(el);
     old.replaceWith(node);
     this.nodes.set(el.id, node);
+    // 文字尺寸可能已经变化，重新量测以免选中框 / 手柄停留在旧尺寸
+    this.measureEl(el);
     this.applySelection();
     this.renderSelection();
     this.hooks.onChange?.();
@@ -1210,13 +1221,28 @@ export class Engine {
     const sy = box.h <= 0.5 ? 1 : nb.h / box.h;
 
     if (el.type === "text") {
-      // 文字以左上角为锚点：只移动被拖动的那一侧
-      el.x1 = handle.includes("w") ? nb.x : box.x;
-      el.y1 = handle.includes("n") ? nb.y : box.y;
-      el.fontSize = Math.max(8, Math.round(orig.fontSize * sy));
+      // 缩放系数：边手柄按该方向的比例，角手柄取较小值（保证文字始终在框内）
+      const horizontal = handle.includes("w") || handle.includes("e");
+      const vertical = handle.includes("n") || handle.includes("s");
+      const scale =
+        horizontal && vertical
+          ? Math.min(sx, sy)
+          : horizontal
+            ? sx
+            : vertical
+              ? sy
+              : 1;
+
+      el.fontSize = Math.max(8, Math.round(orig.fontSize * scale));
       el.wrapW = Math.max(40, nb.w);
       el.text = orig.text;
       el.lines = this.wrap(orig.text ?? "", el.fontSize, el.wrapW);
+
+      // 位置：左对齐以左边缘为准，居中文字以中心锚点为准
+      const left = handle.includes("w") ? nb.x : box.x;
+      const right = handle.includes("e") ? nb.x + nb.w : box.x + box.w;
+      el.x1 = el.align === "center" ? (left + right) / 2 : left;
+      el.y1 = handle.includes("n") ? nb.y : box.y;
       return;
     }
 
