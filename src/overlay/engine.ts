@@ -635,6 +635,8 @@ export class Engine {
   hitAt(
     p: { x: number; y: number },
     tol = 10,
+    /** 是否把图形「内部」也算命中（穿透模式下点击标注需要） */
+    includeFill = false,
   ): { id: string; part?: "badge" | "label" } | null {
     for (let i = this.els.length - 1; i >= 0; i--) {
       const el = this.els[i];
@@ -664,14 +666,15 @@ export class Engine {
           break;
         }
         case "rect": {
-          const d = distToRectBorder(
-            p,
-            Math.min(el.x1, el.x2),
-            Math.min(el.y1, el.y2),
-            Math.max(el.x1, el.x2),
-            Math.max(el.y1, el.y2),
-          );
+          const x1 = Math.min(el.x1, el.x2);
+          const y1 = Math.min(el.y1, el.y2);
+          const x2 = Math.max(el.x1, el.x2);
+          const y2 = Math.max(el.y1, el.y2);
+          const d = distToRectBorder(p, x1, y1, x2, y2);
           if (d <= tol) return { id: el.id };
+          if (includeFill && p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2) {
+            return { id: el.id };
+          }
           break;
         }
         case "ellipse": {
@@ -684,6 +687,7 @@ export class Engine {
             if (Math.abs(r - 1) * Math.min(rx, ry) <= tol) {
               return { id: el.id };
             }
+            if (includeFill && r <= 1) return { id: el.id };
           }
           break;
         }
@@ -734,7 +738,16 @@ export class Engine {
   }
 
   private onPointerDown(e: PointerEvent) {
-    if (this.mode === "pass") return;
+    if (this.mode === "pass") {
+      // 穿透模式：点在已有标注上时切到选取模式并选中它，
+      // 这样既能操作下层应用，又能随时调整自己的标注。
+      const hit = this.hitAt(this.localPoint(e), 12, true);
+      if (hit) {
+        this.setMode("select");
+        this.select(hit.id);
+      }
+      return;
+    }
     if (this.editing) this.commitEdit();
 
     // 阻止默认行为：否则浏览器会在 pointerdown 之后把焦点移回 body，
@@ -1595,6 +1608,17 @@ export class Engine {
     this.applySelection();
     this.renderSelection();
     this.hooks.onSelect?.(this.selected, this.selectedIds.length);
+  }
+
+  /** 所有标注的包围盒（视口坐标，扁平化），供穿透模式判断鼠标是否停在标注上 */
+  getMarkRects(): number[] {
+    const out: number[] = [];
+    for (const el of this.els) {
+      const b = this.bboxOf(el);
+      if (b.w <= 0.5 || b.h <= 0.5) continue;
+      out.push(b.x, b.y, b.w, b.h);
+    }
+    return out;
   }
 
   /** 按 id 查找元素 */

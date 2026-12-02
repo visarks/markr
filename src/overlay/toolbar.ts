@@ -309,9 +309,9 @@ export class Toolbar {
       btn.addEventListener("click", () => {
         const mode = btn.dataset.mode as Mode;
         // 本地立即生效，同时同步给后端（后端负责鼠标穿透等系统级行为）
+        // 后端同步由引擎的 onModeChange 钩子统一处理，这里不再重复调用
         this.engine.setMode(mode);
         this.engine.select(null);
-        void invoke("set_mode_cmd", { mode }).catch(() => undefined);
       });
     });
 
@@ -321,7 +321,6 @@ export class Toolbar {
         if (this.engine.mode === "pass" || this.engine.mode === "select") {
           this.engine.setMode("draw");
           this.engine.select(null);
-          void invoke("set_mode_cmd", { mode: "draw" }).catch(() => undefined);
           this.syncMode("draw");
         }
         this.engine.setTool(btn.dataset.tool as Tool);

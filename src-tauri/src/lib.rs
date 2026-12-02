@@ -65,6 +65,9 @@ pub struct AppState {
     toolbar_rect: Mutex<Option<[f64; 4]>>,
     /// 覆盖层窗口在全局屏幕上的原点
     window_origin: Mutex<[f64; 2]>,
+    /// 所有标注的包围盒（视口坐标），由前端上报，
+    /// 穿透模式下鼠标悬停在标注上时同样恢复可点击
+    mark_rects: Mutex<Vec<[f64; 4]>>,
     /// 当前是否开启了鼠标穿透
     click_through: AtomicBool,
 }
@@ -170,7 +173,11 @@ fn show_overlay(app: &AppHandle) {
     let _ = w.set_position(LogicalPosition::new(x, y));
     let _ = w.set_size(LogicalSize::new(width, height));
     *app.state::<AppState>().window_origin.lock().unwrap() = [x, y];
-    *app.state::<AppState>().toolbar_rect.lock().unwrap() = None;
+    // 注意：不要清空 toolbar_rect。
+    // 工具栏矩形是相对覆盖层视口的坐标，前端只在矩形变化时才上报；
+    // 一旦这里清空，而窗口尺寸又和上次相同，前端就不会再上报，
+    // 穿透模式下工具栏将永远无法点击。
+    app.state::<AppState>().mark_rects.lock().unwrap().clear();
     apply_click_through(app, false);
     let _ = w.show();
     let _ = w.set_focus();
@@ -347,6 +354,18 @@ fn set_toolbar_rect(app: AppHandle, rect: Vec<f64>) {
     *guard = Some([rect[0], rect[1], rect[2], rect[3]]);
 }
 
+/// 前端上报所有标注的包围盒（视口坐标，每 4 个一组），
+/// 穿透模式下鼠标停在标注上时同样可以点击选中
+#[tauri::command]
+fn set_mark_rects(app: AppHandle, rects: Vec<f64>) {
+    let state = app.state::<AppState>();
+    let mut guard = state.mark_rects.lock().unwrap();
+    guard.clear();
+    for chunk in rects.chunks_exact(4) {
+        guard.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+}
+
 // ---------------------------------------------------------------- 启动
 
 pub fn run() {
@@ -404,6 +423,7 @@ pub fn run() {
                 mode: Mutex::new(Mode::Draw),
                 toolbar_rect: Mutex::new(None),
                 window_origin: Mutex::new([0.0, 0.0]),
+                mark_rects: Mutex::new(Vec::new()),
                 click_through: AtomicBool::new(false),
             });
 
@@ -418,18 +438,19 @@ pub fn run() {
                         continue;
                     }
                     let rect = *poll_handle.state::<AppState>().toolbar_rect.lock().unwrap();
+                    let marks = poll_handle.state::<AppState>().mark_rects.lock().unwrap().clone();
                     let origin = *poll_handle.state::<AppState>().window_origin.lock().unwrap();
-                    if let Some(rect) = rect {
-                        if let Mouse::Position { x: cx, y: cy } = Mouse::get_mouse_position() {
-                            let gx = origin[0] + rect[0];
-                            let gy = origin[1] + rect[1];
-                            let inside = (cx as f64) >= gx
-                                && (cx as f64) <= gx + rect[2]
-                                && (cy as f64) >= gy
-                                && (cy as f64) <= gy + rect[3];
-                            // 悬停在工具栏上时不穿透，其它区域继续穿透
-                            apply_click_through(&poll_handle, !inside);
-                        }
+                    if let Mouse::Position { x: cx, y: cy } = Mouse::get_mouse_position() {
+                        let (cx, cy) = (cx as f64, cy as f64);
+                        let hit = |r: &[f64; 4]| {
+                            let gx = origin[0] + r[0];
+                            let gy = origin[1] + r[1];
+                            cx >= gx && cx <= gx + r[2] && cy >= gy && cy <= gy + r[3]
+                        };
+                        // 悬停在工具栏或自己的标注上时不穿透，其余区域继续穿透
+                        let inside = rect.map(|r| hit(&r)).unwrap_or(false)
+                            || marks.iter().any(|r| hit(r));
+                        apply_click_through(&poll_handle, !inside);
                     }
                     std::thread::sleep(Duration::from_millis(40));
                 }
@@ -470,6 +491,7 @@ pub fn run() {
             get_mode,
             quit_app,
             set_toolbar_rect,
+            set_mark_rects,
             show_panel,
         ])
         .build(tauri::generate_context!())
