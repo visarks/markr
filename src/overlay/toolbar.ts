@@ -123,7 +123,7 @@ export class Toolbar {
     this.el.className = "mk-toolbar";
     this.el.innerHTML = this.markup();
 
-    this.fieldsRow = this.el.querySelector(".mk-row-style") as HTMLElement;
+    this.fieldsRow = this.el.querySelector(".mk-fields") as HTMLElement;
 
     this.hintEl = document.createElement("div");
     this.hintEl.className = "mk-hint";
@@ -200,7 +200,10 @@ export class Toolbar {
         </div>
       </div>
 
-      <div class="mk-row mk-row-style"></div>`;
+      <div class="mk-row mk-row-style">
+        <div class="mk-fields"></div>
+        <span id="mk-sel" class="mk-badge">未选中</span>
+      </div>`;
   }
 
   // ------------------------------------------------------------ 动态样式行

@@ -112,12 +112,27 @@ export class Engine {
     null;
   /** 标记模式下悬停的元素（用于显示可拖动边框） */
   private hoverId: string | null = null;
+  /**
+   * 刚画出来、鼠标还没离开的标注。
+   * 在它上面接着画下一笔时不应该把它拖走，否则连续画线会变成「拖动上一笔」。
+   */
+  private grabLockId: string | null = null;
   private lasers: LaserStroke[] = [];
   private undoStack: string[] = [];
   private redoStack: string[] = [];
+  /** 上一次撤销快照的类型与时间，用于合并连续操作 */
+  private lastUndoTag: string | null = null;
+  private lastUndoAt = 0;
   private nodes = new Map<string, SVGGElement>();
   private editor: HTMLTextAreaElement | null = null;
-  private editing: { el: MarkEl; part: "text" | "label" } | null = null;
+  private editing: {
+    el: MarkEl;
+    part: "text" | "label";
+    /** 该标注是本次编辑新建的（新建时已经记录过一次撤销） */
+    created: boolean;
+    /** 编辑前的文本，用于判断内容是否真的发生变化 */
+    oldText: string;
+  } | null = null;
   private measureCtx: CanvasRenderingContext2D;
   private raf = 0;
   private hooks: EngineHooks;
@@ -827,12 +842,13 @@ export class Engine {
       return;
     }
 
-    // 先记录快照（不含即将新建的元素），再加入元素
-    this.pushUndo();
     // 标记模式下：鼠标停在已有标注上时直接拖动它
     // （按住 Alt / Option 可强制绘制新标注）
     if (!e.altKey) {
-      const hit = this.hitAt(pt, 12);
+      // 刚画完的元素在鼠标离开之前不允许被「悬停拖动」抢走，
+      // 否则紧接着画下一笔会变成「拖动上一笔」。
+      const raw = this.hitAt(pt, 12);
+      const hit = raw && raw.id !== this.grabLockId ? raw : null;
       if (hit) {
         const target = this.els.find((x) => x.id === hit.id);
         if (target) {
@@ -865,6 +881,8 @@ export class Engine {
       }
     }
 
+    // 记录快照（不含即将新建的元素），再加入元素
+    this.pushUndo();
     const el = this.createEl(this.tool, pt);
     if (this.tool === "laser") {
       this.lasers.push({ pts: [pt], born: performance.now() });
@@ -969,6 +987,8 @@ export class Engine {
       return;
     }
     const hit = alt ? null : this.hitAt(p, 12);
+    // 鼠标已经离开那个元素 → 解除锁定，之后可以正常拖动它
+    if (!hit || hit.id !== this.grabLockId) this.grabLockId = null;
     const id = hit?.id ?? null;
     if (id !== this.hoverId) {
       this.hoverId = id;
@@ -1016,18 +1036,28 @@ export class Engine {
     }
     if (d.kind === "draw") {
       const el = d.el;
+      let discarded = false;
       if (el.type === "pen" || el.type === "laser" || el.type === "highlighter") {
         const pts = el.pts ?? [];
-        if (pts.length < 2) {
-          this.els = this.els.filter((x) => x.id !== el.id);
-        }
+        if (pts.length < 2) discarded = true;
       } else if (Math.hypot(el.x2 - el.x1, el.y2 - el.y1) < 3) {
-        this.els = this.els.filter((x) => x.id !== el.id);
+        discarded = true;
       }
-      if (el.type === "laser") {
+      // 激光笔是一次性的，不保留在标注列表里
+      if (el.type === "laser") discarded = true;
+
+      if (discarded) {
         this.els = this.els.filter((x) => x.id !== el.id);
+        // 什么都没画出来：撤掉刚才那条无意义的撤销记录
+        this.popUndo();
+        this.render();
+        return;
       }
       this.render();
+      // 新画出的标注自动保持选中，可以直接调整颜色 / 粗细等样式
+      this.select(el.id);
+      // 鼠标还停在这条笔画上，先锁定，避免紧接着画下一笔时把它拖走
+      this.grabLockId = el.id;
     }
   }
 
@@ -1379,7 +1409,9 @@ export class Engine {
     el.align = "center";
     this.els.push(el);
     this.render();
-    this.startEdit(el, "text");
+    this.select(el.id);
+    this.grabLockId = el.id;
+    this.startEdit(el, "text", true, true);
   }
 
   private createNumber(pt: Pt) {
@@ -1391,14 +1423,23 @@ export class Engine {
     el.y2 = pt.y - 14;
     this.els.push(el);
     this.render();
+    this.select(el.id);
+    this.grabLockId = el.id;
     this.hooks.onSeqChange?.(this.seq);
-    this.startEdit(el, "label");
+    this.startEdit(el, "label", true, true);
   }
 
   // ------------------------------------------------------------ 文字编辑
 
-  private startEdit(el: MarkEl, part: "text" | "label", selectAll = true) {
+  private startEdit(
+    el: MarkEl,
+    part: "text" | "label",
+    selectAll = true,
+    created = false,
+  ) {
     this.commitEdit();
+    // 编辑既有标注时记录一次撤销，便于撤销文字修改
+    if (!created) this.pushUndo();
     const ta = document.createElement("textarea");
     ta.className = "mk-editor";
     ta.spellcheck = false;
@@ -1422,7 +1463,7 @@ export class Engine {
     ta.value = el.text ?? "";
     this.root.appendChild(ta);
     this.editor = ta;
-    this.editing = { el, part };
+    this.editing = { el, part, created, oldText: el.text ?? "" };
 
     ta.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
@@ -1473,14 +1514,28 @@ export class Engine {
     } else {
       // 文字为空则丢弃
       this.els = this.els.filter((x) => x.id !== editing.el.id);
+      if (editing.created) {
+        // 新建的标注最终没有内容，等于什么都没发生：撤掉那次撤销记录
+        this.popUndo();
+      }
+      this.render();
+      this.select(null);
+      return;
+    }
+    // 内容没有变化时不必留下撤销记录
+    if (!editing.created && text === editing.oldText) {
+      this.popUndo();
     }
     this.render();
+    this.select(editing.el.id);
   }
 
 
   /** 修改选中元素的样式（颜色、粗细、填充、字号等） */
   applyStyleToSelected(patch: Partial<Style>) {
     if (!this.selectedIds.length) return;
+    // 样式调整同样可以撤销（带标记，短时间内的连续拖动会合并为一步）
+    if (this.styleDiffers(patch)) this.pushUndo("style");
     for (const id of this.selectedIds) {
       const el = this.get(id);
       if (!el) continue;
@@ -1504,6 +1559,25 @@ export class Engine {
       }
       this.syncNode(el);
     }
+  }
+
+  /** 判断所选标注的样式是否真的会被这次修改改变 */
+  private styleDiffers(patch: Partial<Style>): boolean {
+    for (const id of this.selectedIds) {
+      const el = this.get(id);
+      if (!el) continue;
+      if (patch.color !== undefined) {
+        const cur = el.type === "text" ? el.fontColor : el.stroke;
+        if (cur !== patch.color) return true;
+      }
+      if (patch.width !== undefined && el.width !== patch.width) return true;
+      if (patch.fill !== undefined && el.fill !== patch.fill) return true;
+      if (patch.fontSize !== undefined && el.fontSize !== patch.fontSize)
+        return true;
+      if (patch.fontColor !== undefined && el.fontColor !== patch.fontColor)
+        return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------ 选择与移动
@@ -1543,10 +1617,29 @@ export class Engine {
 
   // ------------------------------------------------------------ 撤销 / 清空
 
-  private pushUndo() {
+  /**
+   * 记录一次撤销快照。
+   * 带 tag 的调用会在短时间内合并（例如拖动取色器时连续触发），
+   * 避免撤销栈被拖动过程淹没。
+   */
+  private pushUndo(tag?: string) {
+    const now = performance.now();
     this.redoStack = [];
+    if (tag && this.lastUndoTag === tag && now - this.lastUndoAt < 800) {
+      // 同类操作正在进行中：保留最初的快照，跳过本次记录
+      this.lastUndoAt = now;
+      return;
+    }
     this.undoStack.push(JSON.stringify(this.els));
     if (this.undoStack.length > 100) this.undoStack.shift();
+    this.lastUndoTag = tag ?? null;
+    this.lastUndoAt = now;
+  }
+
+  /** 撤销最近一次快照（用于「操作实际没有产生变化」的情况） */
+  private popUndo() {
+    this.undoStack.pop();
+    this.lastUndoTag = null;
   }
 
   undo() {
@@ -1554,7 +1647,10 @@ export class Engine {
     if (!last) return;
     this.redoStack.push(JSON.stringify(this.els));
     this.els = JSON.parse(last) as MarkEl[];
-    this.selectedIds = [];
+    // 标注仍然存在时保留选中，方便继续调整样式
+    this.selectedIds = this.selectedIds.filter((id) =>
+      this.els.some((e) => e.id === id),
+    );
     this.render();
   }
 
@@ -1563,7 +1659,9 @@ export class Engine {
     if (!next) return;
     this.undoStack.push(JSON.stringify(this.els));
     this.els = JSON.parse(next) as MarkEl[];
-    this.selectedIds = [];
+    this.selectedIds = this.selectedIds.filter((id) =>
+      this.els.some((e) => e.id === id),
+    );
     this.render();
   }
 

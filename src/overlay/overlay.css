@@ -75,6 +75,9 @@ body {
   top: 18px;
   left: 50%;
   transform: translateX(-50%);
+  /* 按内容宽度排布，避免在窄屏上被挤成多行 */
+  width: max-content;
+  max-width: calc(100vw - 24px);
   z-index: 20;
   padding: 8px 10px;
   border-radius: 14px;
@@ -200,7 +203,16 @@ body {
 /* 样式行：随所选工具动态变化，无需图标 */
 .mk-row-style {
   align-items: center;
+  gap: 12px;
+  justify-content: center;
+}
+
+/* 动态字段容器（随工具重建） */
+.mk-fields {
+  display: flex;
+  align-items: center;
   gap: 14px;
+  flex-wrap: wrap;
   justify-content: center;
 }
 
@@ -336,6 +348,7 @@ body {
 
 .mk-badge {
   font-size: 12px;
+  flex: none;
   padding: 4px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);

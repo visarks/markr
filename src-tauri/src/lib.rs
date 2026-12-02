@@ -354,6 +354,9 @@ pub fn run() {
     let pass = Shortcut::from_str(HOTKEY_PASS).expect("解析全局快捷键失败");
     let select = Shortcut::from_str(HOTKEY_SELECT).expect("解析全局快捷键失败");
     let draw = Shortcut::from_str(HOTKEY_DRAW).expect("解析全局快捷键失败");
+    // Esc 只在穿透模式下动态注册（此时覆盖层没有键盘焦点），
+    // 但必须由同一个 handler 处理，否则按 Esc 没有任何反应。
+    let escape = Shortcut::from_str("Escape").expect("解析全局快捷键失败");
 
     let app = tauri::Builder::default()
         .plugin(
@@ -386,6 +389,9 @@ pub fn run() {
                         set_mode(app, Mode::Select);
                     } else if shortcut == &draw {
                         set_mode(app, Mode::Draw);
+                    } else if shortcut == &escape {
+                        // 穿透模式下退出标注
+                        hide_overlay(app);
                     }
                 })
                 .build(),
