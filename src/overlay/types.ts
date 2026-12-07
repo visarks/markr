@@ -42,6 +42,9 @@ export interface MarkEl {
   /** 文字在 SVG 中实际渲染出来的尺寸（比 canvas 度量更准确） */
   measuredW?: number;
   measuredH?: number;
+  /** 文字实际渲染位置相对锚点的偏移（锚点与渲染基线并不重合） */
+  measuredDX?: number;
+  measuredDY?: number;
   /** 序号 */
   num?: number;
   /** 描边颜色 */

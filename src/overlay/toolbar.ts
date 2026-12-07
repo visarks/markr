@@ -144,20 +144,20 @@ export class Toolbar {
 
     const toolBtns = (
       [
-        ["pen", "画笔", "pen"],
-        ["highlighter", "荧光笔", "highlighter"],
-        ["arrow", "箭头", "arrow"],
-        ["rect", "矩形", "rect"],
-        ["ellipse", "椭圆", "ellipse"],
-        ["line", "直线", "line"],
-        ["laser", "激光笔", "laser"],
-        ["text", "文字", "text"],
-        ["number", "序号", "number"],
+        ["pen", "画笔", "pen", "1"],
+        ["highlighter", "荧光笔", "highlighter", "2"],
+        ["arrow", "箭头", "arrow", "3"],
+        ["rect", "矩形", "rect", "4"],
+        ["ellipse", "椭圆", "ellipse", "5"],
+        ["line", "直线", "line", "6"],
+        ["laser", "激光笔", "laser", "7"],
+        ["text", "文字", "text", "8"],
+        ["number", "序号", "number", "9"],
       ] as const
     )
       .map(
-        ([id, label, icon]) =>
-          `<button class="mk-btn mk-icon-btn" data-tool="${id}" title="${label}">${ICON(
+        ([id, label, icon, key]) =>
+          `<button class="mk-btn mk-icon-btn" data-tool="${id}" title="${label} (${key})">${ICON(
             icon,
           )}<span>${label}</span></button>`,
       )
@@ -179,7 +179,7 @@ export class Toolbar {
         </div>
         <div class="mk-sep"></div>
         <div class="mk-group">
-          <button class="mk-btn mk-icon-btn" id="mk-clear" title="清空所有标注">${ICON(
+          <button class="mk-btn mk-icon-btn" id="mk-clear" title="清空所有标注 (⌘⇧C)">${ICON(
             "clear",
           )}<span>清空</span></button>
           <button class="mk-btn mk-icon-btn mk-danger" id="mk-exit" title="退出标注 (Esc)">${ICON(
@@ -296,8 +296,9 @@ export class Toolbar {
         const mode = btn.dataset.mode as Mode;
         // 本地立即生效，同时同步给后端（后端负责鼠标穿透等系统级行为）
         // 后端同步由引擎的 onModeChange 钩子统一处理，这里不再重复调用
+        // 注意不要清空选中状态：刚画完的标注应该保持选中，
+        // 切到选取模式时直接就能看到选中框与手柄
         this.engine.setMode(mode);
-        this.engine.select(null);
       });
     });
 
@@ -306,7 +307,6 @@ export class Toolbar {
         // 在穿透 / 选取模式下点选画笔类工具时，自动切回标记模式
         if (this.engine.mode === "pass" || this.engine.mode === "select") {
           this.engine.setMode("draw");
-          this.engine.select(null);
           this.syncMode("draw");
         }
         this.engine.setTool(btn.dataset.tool as Tool);

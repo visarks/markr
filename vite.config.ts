@@ -27,11 +27,11 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-  // 多页面：主控制面板 + 全屏标注层
+  // 多页面：设置窗口 + 全屏标注层
   build: {
     rollupOptions: {
       input: {
-        main: "index.html",
+        settings: "settings.html",
         overlay: "overlay.html",
       },
     },

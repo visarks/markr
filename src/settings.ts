@@ -1,0 +1,340 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+const PALETTE = [
+  "#ff3b30",
+  "#ff9500",
+  "#ffcc00",
+  "#34c759",
+  "#0a84ff",
+  "#5e5ce6",
+  "#ffffff",
+  "#111111",
+];
+
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+const $ = <T extends HTMLElement>(sel: string): T =>
+  document.querySelector(sel) as T;
+const $$ = <T extends HTMLElement>(sel: string): T[] =>
+  Array.from(document.querySelectorAll(sel)) as T[];
+
+let settings: Record<string, string> = {};
+
+/* ------------------------------------------------------------ 导航 */
+
+function showView(view: string) {
+  $$(".nav-item").forEach((b) =>
+    b.classList.toggle("is-active", b.dataset.view === view),
+  );
+  $$(".panel").forEach((p) =>
+    p.classList.toggle("is-active", p.dataset.view === view),
+  );
+}
+
+function initNav() {
+  $$(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => showView(btn.dataset.view ?? "general"));
+  });
+}
+
+/* ------------------------------------------------------------ 主题 */
+
+function applyTheme(theme: string) {
+  const root = document.documentElement;
+  if (theme === "dark" || theme === "light") {
+    root.dataset.theme = theme;
+  } else {
+    delete root.dataset.theme;
+  }
+}
+
+function markSegmented(group: HTMLElement, value: string) {
+  group.querySelectorAll("button").forEach((b) => {
+    b.classList.toggle("is-active", (b as HTMLElement).dataset.value === value);
+  });
+}
+
+function initTheme() {
+  const group = $("#theme-group");
+  group.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const value = (btn as HTMLElement).dataset.value ?? "system";
+      markSegmented(group, value);
+      applyTheme(value);
+      void save({ theme: value });
+    });
+  });
+}
+
+/* ------------------------------------------------------------ 样式 */
+
+function renderSwatches() {
+  const box = $("#swatches");
+  box.replaceChildren();
+  for (const c of PALETTE) {
+    const b = document.createElement("button");
+    b.className = "swatch" + (c === settings.color ? " is-active" : "");
+    b.style.background = c;
+    b.title = c;
+    b.addEventListener("click", () => {
+      settings.color = c;
+      $<HTMLInputElement>("#color").value = c;
+      renderSwatches();
+      void save({ color: c });
+    });
+    box.appendChild(b);
+  }
+}
+
+function syncStyleForm() {
+  $<HTMLInputElement>("#color").value = settings.color ?? "#ff3b30";
+  $<HTMLInputElement>("#width").value = settings.width ?? "4";
+  $("#width-val").textContent = settings.width ?? "4";
+  $<HTMLInputElement>("#fill").value = settings.fill || settings.color || "#ff3b30";
+  $<HTMLInputElement>("#fill-toggle").checked = !!settings.fill;
+  $<HTMLInputElement>("#font-size").value = settings.fontSize ?? "22";
+  $("#font-val").textContent = settings.fontSize ?? "22";
+  $<HTMLInputElement>("#font-color").value = settings.fontColor ?? "#ff3b30";
+  renderSwatches();
+}
+
+function initStyleForm() {
+  const color = $<HTMLInputElement>("#color");
+  color.addEventListener("input", () => {
+    settings.color = color.value;
+    renderSwatches();
+    void save({ color: color.value });
+  });
+
+  const width = $<HTMLInputElement>("#width");
+  width.addEventListener("input", () => {
+    $("#width-val").textContent = width.value;
+    settings.width = width.value;
+    void save({ width: width.value });
+  });
+
+  const fillToggle = $<HTMLInputElement>("#fill-toggle");
+  fillToggle.addEventListener("change", () => {
+    const fill = fillToggle.checked
+      ? $<HTMLInputElement>("#fill").value || settings.color
+      : "";
+    settings.fill = fill;
+    void save({ fill });
+  });
+
+  const fill = $<HTMLInputElement>("#fill");
+  fill.addEventListener("input", () => {
+    if (fillToggle.checked) {
+      settings.fill = fill.value;
+      void save({ fill: fill.value });
+    }
+  });
+
+  const fontSize = $<HTMLInputElement>("#font-size");
+  fontSize.addEventListener("input", () => {
+    $("#font-val").textContent = fontSize.value;
+    settings.fontSize = fontSize.value;
+    void save({ fontSize: fontSize.value });
+  });
+
+  const fontColor = $<HTMLInputElement>("#font-color");
+  fontColor.addEventListener("input", () => {
+    settings.fontColor = fontColor.value;
+    void save({ fontColor: fontColor.value });
+  });
+}
+
+/* ------------------------------------------------------------ 快捷键 */
+
+/** "CmdOrCtrl+Shift+M" -> "⌘⇧M"（macOS）或 "Ctrl+Shift+M" */
+function formatAccelerator(acc: string): string {
+  if (!acc) return "未设置";
+  const parts = acc.split("+");
+  if (IS_MAC) {
+    const sym: Record<string, string> = {
+      CmdOrCtrl: "⌘",
+      Cmd: "⌘",
+      Ctrl: "⌃",
+      Alt: "⌥",
+      Option: "⌥",
+      Shift: "⇧",
+    };
+    return parts.map((p) => sym[p] ?? p.toUpperCase()).join("");
+  }
+  return parts
+    .map((p) =>
+      p === "CmdOrCtrl"
+        ? "Ctrl"
+        : p === "Cmd"
+          ? "Win"
+          : p === "Option"
+            ? "Alt"
+            : p.length === 1
+              ? p.toUpperCase()
+              : p,
+    )
+    .join("+");
+}
+
+/** 键盘事件 -> Tauri 快捷键字符串 */
+function toAccelerator(e: KeyboardEvent): string | null {
+  const parts: string[] = [];
+  const meta = IS_MAC ? e.metaKey : e.ctrlKey;
+  if (meta) parts.push("CmdOrCtrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+
+  let key = e.key;
+  if (key === " ") key = "Space";
+  else if (key === "Escape") return null;
+  else if (key.length === 1) key = key.toUpperCase();
+  else if (!/^(F\d{1,2}|Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|Tab|Backspace|Delete|Insert)$/.test(key))
+    return null;
+
+  if (parts.length === 0) return null; // 至少要有一个修饰键
+  parts.push(key);
+  return parts.join("+");
+}
+
+function renderShortcuts() {
+  $$<HTMLButtonElement>(".hotkey").forEach((btn) => {
+    const name = btn.dataset.name ?? "";
+    btn.textContent = formatAccelerator(settings[`hotkey.${name}`] ?? "");
+    btn.classList.remove("is-recording");
+  });
+}
+
+function initShortcuts() {
+  $$<HTMLButtonElement>(".hotkey").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.classList.contains("is-recording")) return;
+      const name = btn.dataset.name ?? "";
+      btn.classList.add("is-recording");
+      btn.textContent = "按下组合键…";
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const acc = toAccelerator(e);
+        if (!acc) return;
+        cleanup();
+        void invoke("set_hotkey", { name, shortcut: acc })
+          .then(() => {
+            settings[`hotkey.${name}`] = acc;
+            renderShortcuts();
+          })
+          .catch((err) => {
+            cleanup();
+            btn.textContent = "录制失败";
+            window.setTimeout(renderShortcuts, 1200);
+            console.error(err);
+          });
+      };
+
+      const onKeyUp = (e: KeyboardEvent) => {
+        // 单独按 Esc 取消录制
+        if (e.key === "Escape") {
+          cleanup();
+          renderShortcuts();
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("keyup", onKeyUp, true);
+      };
+
+      window.addEventListener("keydown", onKeyDown, true);
+      window.addEventListener("keyup", onKeyUp, true);
+    });
+  });
+}
+
+/* ------------------------------------------------------------ 其它 */
+
+function initActions() {
+  $("#quit").addEventListener("click", () => {
+    void invoke("quit_app");
+  });
+}
+
+const LINKS: Record<string, string> = {
+  "link-github": "https://github.com/visarks/markr",
+  "link-sponsor": "https://github.com/sponsors/visarks",
+  "link-issues": "https://github.com/visarks/markr/issues",
+};
+
+function initLinks() {
+  for (const [id, url] of Object.entries(LINKS)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const open = (e: Event) => {
+      e.preventDefault();
+      void openUrl(url).catch(() => {
+        window.open(url, "_blank");
+      });
+    };
+    el.addEventListener("click", open);
+  }
+
+  const update = document.getElementById("check-update");
+  update?.addEventListener("click", () => {
+    void openUrl("https://github.com/visarks/markr/releases").catch(() => {
+      window.open("https://github.com/visarks/markr/releases", "_blank");
+    });
+  });
+}
+
+async function loadAppInfo() {
+  try {
+    const info = await invoke<Record<string, string>>("get_app_info");
+    const version = info.version ?? "—";
+    const side = document.getElementById("version-side");
+    if (side) side.textContent = version;
+    document.title = `markr 设置 · ${version}`.trim();
+  } catch {
+    /* 忽略读取错误 */
+  }
+}
+
+/* ------------------------------------------------------------ 保存 */
+
+async function save(patch: Record<string, string>) {
+  try {
+    await invoke("set_settings", { settings: patch });
+    Object.assign(settings, patch);
+  } catch {
+    /* 忽略保存错误 */
+  }
+}
+
+async function load() {
+  try {
+    settings = await invoke<Record<string, string>>("get_settings");
+  } catch {
+    settings = {};
+  }
+
+  applyTheme(settings.theme ?? "system");
+  markSegmented($("#theme-group"), settings.theme ?? "system");
+  syncStyleForm();
+  renderShortcuts();
+}
+
+initNav();
+initTheme();
+initStyleForm();
+initShortcuts();
+initActions();
+initLinks();
+void load();
+void loadAppInfo();
+
+// 主题变化（例如从别处切换）时同步界面
+void listen<string>("theme:changed", (e) => {
+  const theme = e.payload || "system";
+  applyTheme(theme);
+  markSegmented($("#theme-group"), theme);
+});

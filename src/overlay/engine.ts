@@ -92,6 +92,19 @@ export interface EngineHooks {
 /**
  * 标注引擎：负责 SVG 场景渲染、指针交互、元素增删改、键盘快捷键。
  */
+/** 数字键 -> 工具 */
+const TOOL_KEYS: Record<string, Tool> = {
+  "1": "pen",
+  "2": "highlighter",
+  "3": "arrow",
+  "4": "rect",
+  "5": "ellipse",
+  "6": "line",
+  "7": "laser",
+  "8": "text",
+  "9": "number",
+};
+
 export class Engine {
   readonly root: HTMLElement;
   readonly svg: SVGSVGElement;
@@ -134,6 +147,8 @@ export class Engine {
     oldText: string;
   } | null = null;
   private measureCtx: CanvasRenderingContext2D;
+  /** 各种字号下的基线偏移缓存 */
+  private baselineCache = new Map<string, number>();
   private raf = 0;
   private hooks: EngineHooks;
 
@@ -168,6 +183,10 @@ export class Engine {
     this.mode = mode;
     this.syncClass();
     if (changed && mode !== "select") this.select(null);
+    // 切换模式后要重画选中态：标记模式下已经选中的标注，
+    // 切到选取模式时选中框与手柄也必须立刻出现
+    this.applySelection();
+    this.renderSelection();
     this.hooks.onModeChange?.(mode);
   }
 
@@ -255,15 +274,24 @@ export class Engine {
     const pad = Math.max(2, el.width);
     const w = b.width + pad;
     const h = b.height + pad;
-    if (
+    // 锚点与实际渲染出来的位置并不重合（基线 / 行高差异），
+    // 记下偏移量，选中框、命中区、编辑框都按真实渲染位置计算。
+    const anchorX = el.type === "number" ? el.x2 : el.x1;
+    const anchorY = el.type === "number" ? el.y2 : el.y1;
+    const dx = b.x - anchorX - pad / 2;
+    const dy = b.y - anchorY - pad / 2;
+    const changed =
       Math.abs((el.measuredW ?? -1) - w) > 0.5 ||
-      Math.abs((el.measuredH ?? -1) - h) > 0.5
-    ) {
+      Math.abs((el.measuredH ?? -1) - h) > 0.5 ||
+      Math.abs((el.measuredDX ?? 999) - dx) > 0.5 ||
+      Math.abs((el.measuredDY ?? 999) - dy) > 0.5;
+    if (changed) {
       el.measuredW = w;
       el.measuredH = h;
-      return true;
+      el.measuredDX = dx;
+      el.measuredDY = dy;
     }
-    return false;
+    return changed;
   }
 
   private syncNode(el: MarkEl) {
@@ -432,12 +460,14 @@ export class Engine {
       }
       case "text": {
         g.appendChild(this.textNode(el, el.x1, el.y1, el.text ?? ""));
+        // 命中区按实际渲染出来的位置贴，别用锚点推算（两者并不重合）
         const tw = this.textWidth(el);
-        const tx = el.align === "center" ? el.x1 - tw / 2 : el.x1;
+        const tx = el.x1 + (el.measuredDX ?? 0);
+        const ty = el.y1 + (el.measuredDY ?? 0);
         g.appendChild(
           svg("rect", {
             x: tx - 4,
-            y: el.y1 - 4,
+            y: ty - 4,
             width: tw + 8,
             height: this.textHeight(el) + 8,
             fill: "transparent",
@@ -474,9 +504,9 @@ export class Engine {
         const label = svg("g", { "data-part": "label" });
         label.appendChild(this.textNode(el, el.x2, el.y2, el.text ?? ""));
 
-        // 连接线：序号圆点 → 文本框
+        // 连接线：序号圆点 → 文本框（指向标签的实际视觉中心）
         const h = this.textHeight(el);
-        const targetY = el.y2 + h / 2;
+        const targetY = el.y2 + (el.measuredDY ?? 0) + h / 2;
         const ang = Math.atan2(targetY - el.y1, el.x2 - el.x1);
         const sx = el.x1 + Math.cos(ang) * (r + 2);
         const sy = el.y1 + Math.sin(ang) * (r + 2);
@@ -504,8 +534,8 @@ export class Engine {
           "data-part": "badge",
         });
         const labelHit = svg("rect", {
-          x: el.x2 - 6,
-          y: el.y2 - 6,
+          x: el.x2 + (el.measuredDX ?? 0) - 6,
+          y: el.y2 + (el.measuredDY ?? 0) - 6,
           width: this.textWidth(el) + 12,
           height: h + 12,
           fill: "transparent",
@@ -596,6 +626,59 @@ export class Engine {
     let max = 0;
     for (const line of lines) max = Math.max(max, ctx.measureText(line).width);
     return Math.max(24, max);
+  }
+
+  /** 字体在当前字号下的上 / 下伸部高度 */
+  private fontMetrics(fontSize: number): { ascent: number; descent: number } {
+    const ctx = this.measureCtx;
+    ctx.font = `600 ${fontSize}px ${FONT_STACK}`;
+    const m = ctx.measureText("中Hxg");
+    const ascent = m.fontBoundingBoxAscent ?? fontSize * 0.9;
+    const descent = m.fontBoundingBoxDescent ?? fontSize * 0.25;
+    return { ascent, descent };
+  }
+
+  /**
+   * SVG 里 hanging 基线相对锚点的偏移。
+   * 用一个临时探针量出来，保证编辑框的位置与最终渲染完全一致
+   * （新建文字还没渲染出来时也能算对）。
+   */
+  private baselineOffset(fontSize: number): number {
+    const key = String(fontSize);
+    const cached = this.baselineCache.get(key);
+    if (cached !== undefined) return cached;
+    const probe = svg("text", {
+      x: 0,
+      y: 0,
+      "font-size": fontSize,
+      "font-family": FONT_STACK,
+      "font-weight": "600",
+      "dominant-baseline": "hanging",
+    });
+    probe.textContent = "中Hxg";
+    this.svg.appendChild(probe);
+    let offset = 0;
+    try {
+      offset = probe.getBBox().y;
+    } catch {
+      /* 量不到就退回 0 */
+    }
+    probe.remove();
+    this.baselineCache.set(key, offset);
+    return offset;
+  }
+
+  /** 行距与字体实际高度之间的差值的一半 */
+  private halfLeading(fontSize: number): number {
+    const m = this.fontMetrics(fontSize);
+    return Math.max(0, (fontSize * 1.3 - (m.ascent + m.descent)) / 2);
+  }
+
+  /** 用 canvas 度量一段文本的实际宽度 */
+  private measureTextWidth(text: string, fontSize: number): number {
+    const ctx = this.measureCtx;
+    ctx.font = `600 ${fontSize}px ${FONT_STACK}`;
+    return ctx.measureText(text).width;
   }
 
   private wrap(text: string, fontSize: number, maxWidth: number): string[] {
@@ -726,7 +809,12 @@ export class Engine {
   private textBoxOf(el: MarkEl): DOMRect | null {
     const g = this.nodes.get(el.id);
     if (!g) return null;
-    const t = g.querySelector("text");
+    // 序号里第一个 <text> 是圆点上的数字，要取的是 label 里的文本
+    const t = (
+      el.type === "number"
+        ? g.querySelector('[data-part="label"] text')
+        : g.querySelector("text")
+    ) as SVGTextElement | null;
     if (!t) return null;
     try {
       const b = t.getBBox();
@@ -1137,12 +1225,11 @@ export class Engine {
         return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
       }
       case "text": {
-        const w = this.textWidth(el);
-        const x = el.align === "center" ? el.x1 - w / 2 : el.x1;
+        // 用实际渲染出来的位置与尺寸，框才会严丝合缝地贴住文字
         return {
-          x,
-          y: el.y1,
-          w,
+          x: el.x1 + (el.measuredDX ?? 0),
+          y: el.y1 + (el.measuredDY ?? 0),
+          w: this.textWidth(el),
           h: this.textHeight(el),
         };
       }
@@ -1150,10 +1237,12 @@ export class Engine {
         const r = Math.max(12, el.fontSize * 0.62);
         const lw = this.textWidth(el);
         const lh = this.textHeight(el);
-        const minX = Math.min(el.x1 - r, el.x2);
-        const minY = Math.min(el.y1 - r, el.y2);
-        const maxX = Math.max(el.x1 + r, el.x2 + lw);
-        const maxY = Math.max(el.y1 + r, el.y2 + lh);
+        const lx = el.x2 + (el.measuredDX ?? 0);
+        const ly = el.y2 + (el.measuredDY ?? 0);
+        const minX = Math.min(el.x1 - r, lx);
+        const minY = Math.min(el.y1 - r, ly);
+        const maxX = Math.max(el.x1 + r, lx + lw);
+        const maxY = Math.max(el.y1 + r, ly + lh);
         return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
       }
       default: {
@@ -1234,6 +1323,7 @@ export class Engine {
               : 1;
 
       el.fontSize = Math.max(8, Math.round(orig.fontSize * scale));
+      this.syncOutline(el);
       el.wrapW = Math.max(40, nb.w);
       el.text = orig.text;
       el.lines = this.wrap(orig.text ?? "", el.fontSize, el.wrapW);
@@ -1265,6 +1355,7 @@ export class Engine {
     }
     if (el.type === "number") {
       el.fontSize = Math.max(8, Math.round(orig.fontSize * Math.min(sx, sy)));
+      this.syncOutline(el);
       el.text = orig.text;
       el.lines = this.wrap(
         orig.text ?? "",
@@ -1424,8 +1515,19 @@ export class Engine {
 
   // ------------------------------------------------------------ 创建元素
 
+  /** 文字的白色描边宽度：随字号自适应，不跟随全局「线宽」 */
+  private outlineWidth(fontSize: number): number {
+    return Math.max(2, Math.round(fontSize * 0.14));
+  }
+
+  /** 字号变化后同步描边宽度 */
+  private syncOutline(el: MarkEl) {
+    if (el.type !== "text" && el.type !== "number") return;
+    el.width = this.outlineWidth(el.fontSize);
+  }
+
   private createEl(tool: Tool, pt: Pt): MarkEl {
-    return {
+    const el: MarkEl = {
       id: uid(),
       type: tool,
       x1: pt.x,
@@ -1439,6 +1541,11 @@ export class Engine {
       fontSize: this.style.fontSize,
       fontColor: this.style.fontColor,
     };
+    // 文字类元素用独立的描边宽度，否则会继承图形工具的线宽
+    if (tool === "text" || tool === "number") {
+      el.width = this.outlineWidth(el.fontSize);
+    }
+    return el;
   }
 
   private createText(pt: Pt) {
@@ -1460,6 +1567,8 @@ export class Engine {
     el.num = this.seq;
     el.x2 = pt.x + 140;
     el.y2 = pt.y - 14;
+    // 序号旁边的说明文字不换行，按内容长度伸展
+    el.wrapW = 2000;
     this.els.push(el);
     this.render();
     this.select(el.id);
@@ -1483,22 +1592,31 @@ export class Engine {
     ta.className = "mk-editor";
     ta.spellcheck = false;
     const centered = el.align === "center";
-    // 居中文字的编辑框同样以锚点水平居中
-    const x =
-      part === "text"
-        ? centered
-          ? el.x1 - (el.wrapW ?? TEXT_BOX_WIDTH) / 2
-          : el.x1
-        : el.x2;
-    const y = part === "text" ? el.y1 : el.y2;
-    ta.style.left = `${x}px`;
-    ta.style.top = `${y}px`;
-    if (centered) {
-      ta.style.width = `${el.wrapW ?? TEXT_BOX_WIDTH}px`;
-      ta.style.textAlign = "center";
-    }
+    const isLabel = part === "label";
+    const anchorX = isLabel ? el.x2 : el.x1;
+    const anchorY = isLabel ? el.y2 : el.y1;
+    const wrapW = el.wrapW ?? TEXT_BOX_WIDTH;
+
+    // 左边缘：居中文字按换行宽度居中；其余对齐到实际渲染出来的左边缘
+    const left = isLabel
+      ? anchorX + (el.measuredDX ?? 0)
+      : centered
+        ? anchorX - wrapW / 2
+        : anchorX + (el.measuredDX ?? 0);
+    // 顶边：让编辑框第一行的基线与渲染出来的基线重合（否则提交时文字会跳）
+    const dy = el.measuredDY ?? this.baselineOffset(el.fontSize);
+    const top = anchorY + dy - this.halfLeading(el.fontSize);
+
+    ta.style.left = `${left}px`;
+    ta.style.top = `${top}px`;
+    ta.style.width = `${
+      isLabel ? Math.max(120, this.textWidth(el) + 24) : wrapW
+    }px`;
+    if (centered) ta.style.textAlign = "center";
     ta.style.fontSize = `${el.fontSize}px`;
     ta.style.color = el.fontColor;
+    // 白色描边的近似，让编辑中的样子与最终渲染一致
+    ta.style.textShadow = `0 0 ${Math.max(1, el.width / 2)}px #fff, 0 1px 3px rgba(0,0,0,0.85)`;
     ta.value = el.text ?? "";
     this.root.appendChild(ta);
     this.editor = ta;
@@ -1513,10 +1631,20 @@ export class Engine {
       }
     });
     ta.addEventListener("blur", () => this.commitEdit());
-    ta.addEventListener("input", () => {
-      ta.style.height = "auto";
+    // textarea 在 height:auto 时高度由 rows 决定，量不到内容高度，
+    // 必须先归零再读 scrollHeight，否则编辑框永远固定两行高。
+    const autosize = () => {
+      ta.style.height = "0px";
       ta.style.height = `${ta.scrollHeight}px`;
-    });
+      if (isLabel) {
+        // 序号说明不换行，宽度跟随内容
+        ta.style.width = `${Math.max(
+          120,
+          this.measureTextWidth(ta.value, el.fontSize) + 24,
+        )}px`;
+      }
+    };
+    ta.addEventListener("input", autosize);
     // 延迟到下一帧再聚焦，确保不会被本次点击的默认行为抢走焦点
     requestAnimationFrame(() => {
       if (this.editor !== ta) return;
@@ -1526,8 +1654,7 @@ export class Engine {
       } else {
         ta.setSelectionRange(ta.value.length, ta.value.length);
       }
-      ta.style.height = "auto";
-      ta.style.height = `${ta.scrollHeight}px`;
+      autosize();
     });
   }
 
@@ -1589,6 +1716,7 @@ export class Engine {
       if (patch.fill !== undefined) el.fill = patch.fill;
       if (patch.fontSize !== undefined) el.fontSize = patch.fontSize;
       if (patch.fontColor !== undefined) el.fontColor = patch.fontColor;
+      this.syncOutline(el);
       if (el.type === "text" || el.type === "number") {
         el.lines = this.wrap(
           el.text ?? "",
@@ -1744,6 +1872,22 @@ export class Engine {
           e.preventDefault();
           void invoke("close_overlay");
           return;
+        // 应用内快捷键：切换标注模式
+        case "x":
+        case "X":
+          e.preventDefault();
+          this.setMode(this.mode === "pass" ? "draw" : "pass");
+          return;
+        case "d":
+        case "D":
+          e.preventDefault();
+          this.setMode("select");
+          return;
+        case "m":
+        case "M":
+          e.preventDefault();
+          this.setMode("draw");
+          return;
         case "Delete":
         case "Backspace":
           e.preventDefault();
@@ -1770,6 +1914,21 @@ export class Engine {
         }
         default:
           break;
+      }
+
+      // 数字键切换工具：1 画笔 2 荧光笔 3 箭头 4 矩形 5 椭圆 6 直线 7 激光笔 8 文字 9 序号
+      const tool = TOOL_KEYS[e.key];
+      if (tool) {
+        e.preventDefault();
+        this.setTool(tool);
+        return;
+      }
+
+      // ⌘/Ctrl + ⇧ + C：清空所有标注
+      if ((e.key === "c" || e.key === "C") && mod && e.shiftKey) {
+        e.preventDefault();
+        this.clear();
+        return;
       }
 
       if ((e.key === "z" || e.key === "Z") && mod) {

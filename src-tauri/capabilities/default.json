@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口与标注层的默认权限",
-  "windows": ["main", "overlay"],
+  "description": "设置窗口与标注层的默认权限",
+  "windows": ["settings", "overlay"],
   "permissions": [
     "core:default",
     "opener:default",
