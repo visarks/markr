@@ -2,7 +2,7 @@
 //!
 //! 程序启动后 **不显示任何窗口**，只在系统托盘（菜单栏）常驻：
 //! * 左键点击托盘图标 → 开始标注 / 再次点击结束标注
-//! * 右键点击托盘图标 → 菜单（开始标注 / 设置… / 退出）
+//! * 右键点击托盘图标 → 菜单（设置… / 退出）
 //!
 //! 其余职责：
 //! * 创建并管理覆盖全屏的透明标注窗口（overlay）
@@ -75,8 +75,6 @@ pub struct AppState {
     click_through: AtomicBool,
     /// 当前生效的全局快捷键
     shortcuts: Mutex<HashMap<String, Shortcut>>,
-    /// 托盘菜单里的「开始 / 结束标注」菜单项，用于同步文案
-    tray_toggle: Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>,
     /// 打开标注层之前设置窗口是否可见（关闭标注层后恢复）
     settings_visible: AtomicBool,
 }
@@ -250,7 +248,6 @@ fn show_overlay(app: &AppHandle) {
     }
 
     activate_app();
-    update_tray_menu(app);
 }
 
 fn hide_overlay(app: &AppHandle) {
@@ -269,7 +266,6 @@ fn hide_overlay(app: &AppHandle) {
     {
         show_settings(app);
     }
-    update_tray_menu(app);
 }
 
 /// 开始 / 结束标注（托盘左键点击、菜单项、快捷键都走这里）
@@ -440,13 +436,6 @@ fn get_app_info(app: AppHandle) -> HashMap<String, String> {
 
 /// 菜单栏（托盘）图标
 fn setup_tray(app: &AppHandle) {
-    let toggle = match MenuItem::with_id(app, "toggle", "开始标注", true, None::<&str>) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("创建托盘菜单项失败: {e}");
-            return;
-        }
-    };
     let settings = match MenuItem::with_id(app, "settings", "设置…", true, None::<&str>) {
         Ok(i) => i,
         Err(e) => {
@@ -468,7 +457,7 @@ fn setup_tray(app: &AppHandle) {
             return;
         }
     };
-    let menu = match Menu::with_items(app, &[&toggle, &settings, &sep, &quit]) {
+    let menu = match Menu::with_items(app, &[&settings, &sep, &quit]) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("创建托盘菜单失败: {e}");
@@ -476,18 +465,12 @@ fn setup_tray(app: &AppHandle) {
         }
     };
 
-    // 记住菜单项，便于后续同步「开始标注 / 结束标注」文案
-    if let Some(state) = app.try_state::<AppState>() {
-        *state.tray_toggle.lock().unwrap() = Some(toggle);
-    }
-
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .icon(tray_icon())
         .icon_as_template(false)
         .tooltip("markr · 屏幕标注工具")
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "toggle" => toggle_overlay(app),
             "settings" => show_settings(app),
             _ => {}
         })
@@ -506,22 +489,6 @@ fn setup_tray(app: &AppHandle) {
 
     if let Err(e) = builder.build(app) {
         eprintln!("托盘图标创建失败: {e}");
-    }
-    update_tray_menu(app);
-}
-
-/// 同步托盘菜单里「开始标注 / 结束标注」的文案
-fn update_tray_menu(app: &AppHandle) {
-    let text = if overlay_visible(app) {
-        "结束标注"
-    } else {
-        "开始标注"
-    };
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    if let Some(item) = state.tray_toggle.lock().unwrap().as_ref() {
-        let _ = item.set_text(text);
     }
 }
 
@@ -626,7 +593,6 @@ pub fn run() {
                 mark_rects: Mutex::new(Vec::new()),
                 click_through: AtomicBool::new(false),
                 shortcuts: Mutex::new(shortcuts),
-                tray_toggle: Mutex::new(None),
                 settings_visible: AtomicBool::new(false),
             });
 
