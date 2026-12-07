@@ -92,7 +92,7 @@ export interface EngineHooks {
 /**
  * 标注引擎：负责 SVG 场景渲染、指针交互、元素增删改、键盘快捷键。
  */
-/** 数字键 -> 工具 */
+/** 快捷键 -> 工具 */
 const TOOL_KEYS: Record<string, Tool> = {
   "1": "pen",
   "2": "highlighter",
@@ -101,8 +101,10 @@ const TOOL_KEYS: Record<string, Tool> = {
   "5": "ellipse",
   "6": "line",
   "7": "laser",
-  "8": "text",
-  "9": "number",
+  "t": "text",
+  "T": "text",
+  "n": "number",
+  "N": "number",
 };
 
 export class Engine {
@@ -1916,7 +1918,7 @@ export class Engine {
           break;
       }
 
-      // 数字键切换工具：1 画笔 2 荧光笔 3 箭头 4 矩形 5 椭圆 6 直线 7 激光笔 8 文字 9 序号
+      // 切换工具：1 画笔 2 荧光笔 3 箭头 4 矩形 5 椭圆 6 直线 7 激光笔 T 文字 N 序号
       const tool = TOOL_KEYS[e.key];
       if (tool) {
         e.preventDefault();

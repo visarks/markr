@@ -151,8 +151,8 @@ export class Toolbar {
         ["ellipse", "椭圆", "ellipse", "5"],
         ["line", "直线", "line", "6"],
         ["laser", "激光笔", "laser", "7"],
-        ["text", "文字", "text", "8"],
-        ["number", "序号", "number", "9"],
+        ["text", "文字", "text", "T"],
+        ["number", "序号", "number", "N"],
       ] as const
     )
       .map(
