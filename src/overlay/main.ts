@@ -9,7 +9,7 @@ const root = document.getElementById("app") as HTMLElement;
 
 const HINTS: Record<Mode, string> = {
   draw:
-    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 矩形按 Shift 画正方形 · 圆形按 Shift 画椭圆 · Esc 退出标注 · X 穿透 · D 选取 · M 标记 · W 白板 · S 保存 · ⌘C 复制",
+    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 矩形按 Shift 画正方形 · 圆形按 Shift 画椭圆 · Esc 退出标注 · X 穿透 · D 选取 · M 标记 · W 白板 · ⌘S 保存 · ⌘C 复制",
   pass:
     "穿透模式：鼠标事件已穿透到下层应用，可直接操作其它程序 · 鼠标移到上方工具栏或自己的标注上即可点击 · X 返回标记模式 · Esc 退出",
   select:
@@ -77,9 +77,29 @@ function toggleBoard() {
   toast(on ? "已开启白板" : "已关闭白板");
 }
 
+/**
+ * 导出图片。
+ * 没开白板时，先截一张屏幕作为背景，这样复制/保存出来的就是「屏幕 + 标注」。
+ */
+async function exportImage(): Promise<Blob> {
+  let background: CanvasImageSource | null = null;
+  if (!engine.boardOn) {
+    try {
+      const b64 = await invoke<string>("capture_screen");
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      background = img;
+    } catch (e) {
+      console.error("截屏失败", e);
+    }
+  }
+  return engine.exportPNG(background);
+}
+
 async function copyImage() {
   try {
-    const blob = await engine.exportPNG();
+    const blob = await exportImage();
     try {
       await invoke("copy_image", { data: await blobToBase64(blob) });
     } catch {
@@ -96,7 +116,7 @@ async function copyImage() {
 
 async function saveImage() {
   try {
-    const blob = await engine.exportPNG();
+    const blob = await exportImage();
     const path = await invoke<string>("save_image", {
       dir: saveDir || null,
       data: await blobToBase64(blob),

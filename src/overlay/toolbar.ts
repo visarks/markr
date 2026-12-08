@@ -188,7 +188,7 @@ export class Toolbar {
           <button class="mk-btn mk-icon-btn" id="mk-copy" title="复制效果图 (⌘C)">${ICON(
             "copy",
           )}<span>复制</span></button>
-          <button class="mk-btn mk-icon-btn" id="mk-save" title="保存图片 (S)">${ICON(
+          <button class="mk-btn mk-icon-btn" id="mk-save" title="保存图片 (⌘S)">${ICON(
             "save",
           )}<span>保存</span></button>
         </div>

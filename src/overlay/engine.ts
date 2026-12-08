@@ -256,7 +256,7 @@ export class Engine {
    * 把当前画面导出成 PNG。
    * 选中框、激光等临时图层不会导出。
    */
-  async exportPNG(): Promise<Blob> {
+  async exportPNG(background?: CanvasImageSource | null): Promise<Blob> {
     const w = this.svg.clientWidth || window.innerWidth;
     const h = this.svg.clientHeight || window.innerHeight;
 
@@ -297,6 +297,10 @@ export class Engine {
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("无法创建画布");
+      // 背景（未开启白板时是屏幕截图）
+      if (background) {
+        ctx.drawImage(background, 0, 0, w, h);
+      }
       ctx.drawImage(img, 0, 0, w, h);
       const blob = await new Promise<Blob | null>((res) =>
         canvas.toBlob((b) => res(b), "image/png"),
@@ -1980,16 +1984,11 @@ export class Engine {
           e.preventDefault();
           this.setMode("draw");
           return;
-        // 应用内快捷键：白板 / 保存
+        // 应用内快捷键：白板
         case "w":
         case "W":
           e.preventDefault();
           this.command("board");
-          return;
-        case "s":
-        case "S":
-          e.preventDefault();
-          this.command("save");
           return;
         case "Delete":
         case "Backspace":
@@ -2038,6 +2037,13 @@ export class Engine {
       if ((e.key === "c" || e.key === "C") && mod) {
         e.preventDefault();
         this.command("copy");
+        return;
+      }
+
+      // ⌘/Ctrl + S：保存图片
+      if ((e.key === "s" || e.key === "S") && mod) {
+        e.preventDefault();
+        this.command("save");
         return;
       }
 

@@ -483,6 +483,12 @@ fn copy_image(app: AppHandle, data: String) -> Result<(), String> {
     rx.recv().map_err(|e| e.to_string())?
 }
 
+/// base64 编码
+fn base64_encode(data: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
 /// base64 解码（去掉可能存在的 data URL 前缀）
 fn base64_decode(data: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
@@ -541,6 +547,78 @@ fn timestamp() -> String {
         d -= *len as i64;
     }
     format!("{year:04}{month:02}{day:02}-{h:02}{m:02}{sec:02}")
+}
+
+/// 截取标注层所在显示器的屏幕内容（返回 base64 PNG）。
+/// 截图前会临时隐藏标注层，避免把标注层本身截进去。
+#[tauri::command]
+async fn capture_screen(app: AppHandle) -> Result<String, String> {
+    // 标注层所在的显示器序号（screencapture 的 -D 从 1 开始）
+    let origin = *app.state::<AppState>().window_origin.lock().unwrap();
+    let monitors = app.available_monitors().unwrap_or_default();
+    let display_index = monitors
+        .iter()
+        .position(|m| {
+            let sf = m.scale_factor();
+            let x = m.position().x as f64 / sf;
+            let y = m.position().y as f64 / sf;
+            let w = m.size().width as f64 / sf;
+            let h = m.size().height as f64 / sf;
+            origin[0] >= x - 1.0 && origin[0] < x + w && origin[1] >= y - 1.0 && origin[1] < y + h
+        })
+        .map(|i| i + 1)
+        .unwrap_or(1);
+
+    // 临时隐藏标注层
+    let hidden = app
+        .get_webview_window(OVERLAY_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if hidden {
+        let h2 = app.clone();
+        app.run_on_main_thread(move || {
+            if let Some(w) = h2.get_webview_window(OVERLAY_LABEL) {
+                let _ = w.hide();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        // 等待窗口真正消失
+        std::thread::sleep(Duration::from_millis(220));
+    }
+
+    // 截图
+    let path = std::env::temp_dir().join(format!("markr-shot-{}.png", std::process::id()));
+    let out = std::process::Command::new("screencapture")
+        .args([
+            "-x",
+            "-t",
+            "png",
+            "-D",
+            &display_index.to_string(),
+            path.to_string_lossy().as_ref(),
+        ])
+        .output();
+
+    // 恢复标注层
+    if hidden {
+        let h2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = h2.get_webview_window(OVERLAY_LABEL) {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        });
+    }
+
+    match out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => return Err(format!("截屏失败: {}", String::from_utf8_lossy(&o.stderr))),
+        Err(e) => return Err(format!("截屏失败: {e}")),
+    }
+
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取截图失败: {e}"))?;
+    let _ = std::fs::remove_file(&path);
+    Ok(base64_encode(&bytes))
 }
 
 /// macOS：把 PNG 写入系统剪贴板
@@ -832,6 +910,7 @@ pub fn run() {
             get_app_info,
             save_image,
             copy_image,
+            capture_screen,
             set_toolbar_rect,
             set_mark_rects,
         ])
