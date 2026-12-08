@@ -467,6 +467,8 @@ fn setup_tray(app: &AppHandle) {
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
+        // 左键点击只做「开始 / 结束标注」，菜单留到右键
+        .show_menu_on_left_click(false)
         .icon(tray_icon())
         .icon_as_template(false)
         .tooltip("markr · 屏幕标注工具")

@@ -31,6 +31,9 @@ function showView(view: string) {
   $$(".panel").forEach((p) =>
     p.classList.toggle("is-active", p.dataset.view === view),
   );
+  if (location.hash.replace("#", "") !== view) {
+    history.replaceState(null, "", `#${view}`);
+  }
 }
 
 function initNav() {
@@ -255,14 +258,11 @@ function initShortcuts() {
 /* ------------------------------------------------------------ 其它 */
 
 function initActions() {
-  $("#quit").addEventListener("click", () => {
-    void invoke("quit_app");
-  });
+  // 退出入口在托盘右键菜单里，设置窗口不再提供退出按钮
 }
 
 const LINKS: Record<string, string> = {
   "link-github": "https://github.com/visarks/markr",
-  "link-sponsor": "https://github.com/sponsors/visarks",
   "link-issues": "https://github.com/visarks/markr/issues",
 };
 
@@ -278,6 +278,24 @@ function initLinks() {
     };
     el.addEventListener("click", open);
   }
+
+  // 赞赏开发：弹出赞赏码
+  const modal = document.getElementById("sponsor-modal");
+  const sponsor = document.getElementById("link-sponsor");
+  const closeModal = () => {
+    if (modal) modal.hidden = true;
+  };
+  const openSponsor = () => {
+    if (modal) modal.hidden = false;
+  };
+  sponsor?.addEventListener("click", openSponsor);
+  if (location.hash.replace("#", "") === "sponsor") openSponsor();
+  modal?.querySelectorAll("[data-close]").forEach((el) => {
+    el.addEventListener("click", closeModal);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !modal.hidden) closeModal();
+  });
 
   const update = document.getElementById("check-update");
   update?.addEventListener("click", () => {
@@ -324,6 +342,9 @@ async function load() {
 }
 
 initNav();
+// 支持 #general / #shortcuts / #styles / #about 直接定位到某个设置页
+const initialView = location.hash.replace("#", "");
+if (initialView) showView(initialView);
 initTheme();
 initStyleForm();
 initShortcuts();

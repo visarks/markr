@@ -116,9 +116,9 @@ body {
 }
 
 .logo-svg.big {
-  width: 72px;
-  height: 72px;
-  border-radius: 18px;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
   box-shadow: 0 10px 26px rgba(255, 69, 58, 0.28);
 }
 
@@ -227,7 +227,7 @@ button.btn-ghost {
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 26px 30px 40px;
+  padding: 22px 30px 32px;
 }
 
 .panel {
@@ -239,7 +239,7 @@ button.btn-ghost {
 }
 
 .panel-head {
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .panel-head h1 {
@@ -257,8 +257,8 @@ button.btn-ghost {
 .card {
   background: var(--panel);
   border-radius: 14px;
-  padding: 16px 18px;
-  margin-bottom: 14px;
+  padding: 14px 18px;
+  margin-bottom: 12px;
   box-shadow: var(--shadow);
 }
 
@@ -314,7 +314,7 @@ button.btn-ghost {
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  padding: 11px 0;
+  padding: 9px 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -506,24 +506,24 @@ input[type="color"] {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 14px 0 22px;
+  padding: 4px 0 18px;
 }
 
 .about-hero .about-name {
-  margin: 16px 0 0;
-  font-size: 22px;
+  margin: 12px 0 0;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: 0.3px;
 }
 
 .about-sub {
-  margin: 4px 0 16px;
+  margin: 3px 0 12px;
   font-size: 12.5px;
   color: var(--text-dim);
 }
 
 .about-table {
-  padding: 4px 18px;
+  padding: 2px 18px;
 }
 
 .about-row {
@@ -531,7 +531,7 @@ input[type="color"] {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 11px 0;
+  padding: 9px 0;
   border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
@@ -555,6 +555,12 @@ input[type="color"] {
   color: var(--accent);
   text-decoration: none;
   cursor: pointer;
+  appearance: none;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  padding: 0;
 }
 
 .about-val.link:hover {
@@ -565,22 +571,30 @@ input[type="color"] {
   text-align: center;
   font-size: 12px;
   color: var(--text-dim);
-  margin: 18px 0 0;
+  margin: 14px 0 0;
 }
 
 .kbd-grid {
   display: grid;
-  grid-template-columns: repeat(3, 172px);
-  justify-content: start;
-  gap: 9px 22px;
-  margin-top: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 18px;
+  margin-top: 6px;
+}
+
+.kbd-group {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-top: 11px;
+}
+
+.kbd-group:first-of-type {
+  margin-top: 4px;
 }
 
 .kbd-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   font-size: 12.5px;
 }
 
@@ -593,10 +607,11 @@ input[type="color"] {
 .sidebar-version {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   font-size: 11.5px;
   color: var(--text-dim);
-  padding: 0 4px 2px;
+  padding: 2px 4px;
 }
 
 .sidebar-version-main {
@@ -619,4 +634,77 @@ input[type="color"] {
   border-radius: 5px;
   border: 3px solid transparent;
   background-clip: content-box;
+}
+
+/* ---------------------------------------------------------- 赞赏码弹窗 */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal[hidden] {
+  display: none;
+}
+
+.modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.modal-dialog {
+  position: relative;
+  background: var(--panel);
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  padding: 14px 16px 16px;
+  width: 300px;
+  max-width: calc(100vw - 48px);
+  text-align: center;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.modal-title {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.modal-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.modal-close:hover {
+  color: var(--text);
+}
+
+.sponsor-img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 8px;
+}
+
+.modal-tip {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
 }
