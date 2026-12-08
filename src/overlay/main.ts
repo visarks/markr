@@ -166,8 +166,31 @@ void listen("settings:changed", () => {
 void loadExtraSettings();
 });
 
+/**
+ * 标注层窗口刚从后台显示时，网页布局还没跟上新的显示器尺寸，
+ * 工具栏会先画在旧位置上再跳一下。
+ * 这里先把它藏起来，等布局稳定后再显示。
+ */
+function revealToolbarLater() {
+  root.classList.add("mk-opening");
+  const reveal = () => {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => root.classList.remove("mk-opening")),
+    );
+  };
+  let timer = 0;
+  const onResize = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(reveal, 90);
+  };
+  window.addEventListener("resize", onResize, { once: true });
+  // 兜底：即使没有 resize 事件，最多 260ms 后也要显示
+  window.setTimeout(reveal, 260);
+}
+
 // 每次打开标注层都开启一个新会话
 void listen("overlay:open", () => {
+  revealToolbarLater();
   engine.clear();
   engine.setBoard(false, boardColor);
   toolbar.syncBoard(false);

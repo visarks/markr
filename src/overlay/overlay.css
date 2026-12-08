@@ -426,3 +426,14 @@ body {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+
+/* 标注层刚显示、布局未稳定时先隐藏工具栏，避免位置跳动 */
+#app.mk-opening .mk-toolbar,
+#app.mk-opening .mk-hint {
+  opacity: 0;
+}
+
+.mk-toolbar,
+.mk-hint {
+  transition: opacity 0.16s ease;
+}

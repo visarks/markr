@@ -876,13 +876,16 @@ pub fn run() {
             }
 
             // 覆盖全屏的透明标注层（默认隐藏）
+            // 一开始就按目标显示器的大小与位置创建，首次打开时不会出现跳动
+            let (ox, oy, ow, oh) = target_rect(app.handle());
             WebviewWindowBuilder::new(
                 &handle,
                 OVERLAY_LABEL,
                 WebviewUrl::App("overlay.html".into()),
             )
             .title("markr 标注层")
-            .inner_size(1280.0, 800.0)
+            .position(ox, oy)
+            .inner_size(ow, oh)
             .decorations(false)
             .transparent(true)
             .always_on_top(true)
