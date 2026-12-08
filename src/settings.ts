@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 
 const PALETTE = [
   "#ff3b30",
@@ -101,6 +101,28 @@ function syncStyleForm() {
   $("#font-val").textContent = settings.fontSize ?? "22";
   $<HTMLInputElement>("#font-color").value = settings.fontColor ?? "#ff3b30";
   renderSwatches();
+}
+
+function initBoardColor() {
+  const input = $<HTMLInputElement>("#board-color");
+  input.addEventListener("input", () => {
+    settings.boardColor = input.value;
+    void save({ boardColor: input.value });
+  });
+}
+
+function initSaveDir() {
+  const input = $<HTMLInputElement>("#save-dir");
+  input.addEventListener("change", () => {
+    void save({ saveDir: input.value.trim() });
+  });
+  $("#open-save-dir").addEventListener("click", () => {
+    const dir = input.value.trim();
+    if (!dir) return;
+    void openPath(dir).catch(() => {
+      void openUrl(`file://${dir}`).catch(() => undefined);
+    });
+  });
 }
 
 function initStyleForm() {
@@ -311,7 +333,7 @@ async function loadAppInfo() {
     const version = info.version ?? "—";
     const side = document.getElementById("version-side");
     if (side) side.textContent = version;
-    document.title = `markr 设置 · ${version}`.trim();
+    document.title = "设置";
   } catch {
     /* 忽略读取错误 */
   }
@@ -337,6 +359,9 @@ async function load() {
 
   applyTheme(settings.theme ?? "system");
   markSegmented($("#theme-group"), settings.theme ?? "system");
+  $<HTMLInputElement>("#board-color").value = settings.boardColor || "#ffffff";
+  $<HTMLInputElement>("#save-dir").value = settings.saveDir || "";
+
   syncStyleForm();
   renderShortcuts();
 }
@@ -347,6 +372,8 @@ const initialView = location.hash.replace("#", "");
 if (initialView) showView(initialView);
 initTheme();
 initStyleForm();
+initBoardColor();
+initSaveDir();
 initShortcuts();
 initActions();
 initLinks();

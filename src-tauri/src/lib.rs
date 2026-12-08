@@ -79,6 +79,17 @@ pub struct AppState {
     settings_visible: AtomicBool,
 }
 
+/// 默认保存目录：用户桌面（不存在则用主目录）
+fn default_save_dir() -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let desktop = format!("{home}/Desktop");
+    if std::path::Path::new(&desktop).is_dir() {
+        desktop
+    } else {
+        home
+    }
+}
+
 fn default_settings() -> HashMap<String, String> {
     let mut m = HashMap::new();
     // 默认样式
@@ -87,8 +98,10 @@ fn default_settings() -> HashMap<String, String> {
     m.insert("fill".into(), String::new());
     m.insert("fontSize".into(), "22".into());
     m.insert("fontColor".into(), "#ff3b30".into());
+    m.insert("boardColor".into(), "#ffffff".into());
     // 常规
     m.insert("theme".into(), "system".into());
+    m.insert("saveDir".into(), default_save_dir());
     // 快捷键
     for (name, acc) in DEFAULT_HOTKEYS {
         m.insert(format!("hotkey.{name}"), acc.into());
@@ -420,6 +433,133 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 把 base64 编码的 PNG 保存到指定目录，返回保存后的完整路径
+#[tauri::command]
+fn save_image(
+    app: AppHandle,
+    state: State<AppState>,
+    dir: Option<String>,
+    data: String,
+) -> Result<String, String> {
+    let target_dir = dir
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            state
+                .settings
+                .lock()
+                .unwrap()
+                .get("saveDir")
+                .cloned()
+        })
+        .unwrap_or_else(default_save_dir);
+
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("无法创建目录 {target_dir}: {e}"))?;
+
+    let bytes = base64_decode(&data).map_err(|e| format!("图片数据解码失败: {e}"))?;
+
+    let name = format!("markr-{}.png", timestamp());
+    let path = std::path::Path::new(&target_dir).join(name);
+    std::fs::write(&path, bytes).map_err(|e| format!("保存失败: {e}"))?;
+
+    let path = path.to_string_lossy().to_string();
+    let _ = app.emit("image:saved", &path);
+    Ok(path)
+}
+
+/// 把 base64 编码的 PNG 复制到系统剪贴板
+#[tauri::command]
+fn copy_image(data: String) -> Result<(), String> {
+    let bytes = base64_decode(&data).map_err(|e| format!("图片数据解码失败: {e}"))?;
+    copy_png_to_clipboard(&bytes)
+}
+
+/// base64 解码（去掉可能存在的 data URL 前缀）
+fn base64_decode(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let raw = data.strip_prefix("data:image/png;base64,").unwrap_or(data);
+    base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| e.to_string())
+}
+
+/// 时间戳：YYYYMMDD-HHMMSS
+fn timestamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // UTC 时间戳 -> 年月日时分秒
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let (h, m, sec) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // 1970-01-01 起的天数 -> 日期
+    let mut year = 1970i64;
+    let mut month = 1i64;
+    let mut day = 1i64;
+    let mut d = days as i64;
+    loop {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let len = if leap { 366 } else { 365 };
+        if d < len {
+            break;
+        }
+        d -= len;
+        year += 1;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    for (i, len) in months.iter().enumerate() {
+        if d < *len as i64 {
+            month = i as i64 + 1;
+            day = d + 1;
+            break;
+        }
+        d -= *len as i64;
+    }
+    format!("{year:04}{month:02}{day:02}-{h:02}{m:02}{sec:02}")
+}
+
+/// macOS：把 PNG 写入系统剪贴板
+#[cfg(target_os = "macos")]
+fn copy_png_to_clipboard(bytes: &[u8]) -> Result<(), String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::NSData;
+
+    // NSPasteboard 必须在主线程使用
+    if objc2::MainThreadMarker::new().is_none() {
+        return Err("必须在主线程调用".to_string());
+    }
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+
+    let data = NSData::with_bytes(bytes);
+    let ok = unsafe { pasteboard.setData_forType(Some(&data), NSPasteboardTypePNG) };
+    if !ok {
+        return Err("写入剪贴板失败".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_png_to_clipboard(_bytes: &[u8]) -> Result<(), String> {
+    Err("当前平台暂不支持复制图片到剪贴板".to_string())
+}
+
 /// 应用信息（关于页）
 #[tauri::command]
 fn get_app_info(app: AppHandle) -> HashMap<String, String> {
@@ -680,6 +820,8 @@ pub fn run() {
             get_mode,
             quit_app,
             get_app_info,
+            save_image,
+            copy_image,
             set_toolbar_rect,
             set_mark_rects,
         ])

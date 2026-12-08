@@ -84,6 +84,8 @@ export interface EngineHooks {
   onChange?: () => void;
   onModeChange?: (mode: Mode) => void;
   onToolChange?: (tool: Tool) => void;
+  /** 白板 / 复制 / 保存 等命令 */
+  onCommand?: (cmd: Command) => void;
   onStyleChange?: (style: Style) => void;
   onSeqChange?: (seq: number) => void;
   onSelect?: (el: MarkEl | null, count: number) => void;
@@ -92,6 +94,9 @@ export interface EngineHooks {
 /**
  * 标注引擎：负责 SVG 场景渲染、指针交互、元素增删改、键盘快捷键。
  */
+/** 工具栏命令 */
+export type Command = "board" | "copy" | "save";
+
 /** 快捷键 -> 工具 */
 const TOOL_KEYS: Record<string, Tool> = {
   "1": "pen",
@@ -139,6 +144,12 @@ export class Engine {
   private lastUndoTag: string | null = null;
   private lastUndoAt = 0;
   private nodes = new Map<string, SVGGElement>();
+  /** 白板背景（盖住桌面的一块底色） */
+  private boardRect: SVGRectElement | null = null;
+  /** 白板是否开启 */
+  boardOn = false;
+  /** 白板颜色 */
+  boardColor = "#ffffff";
   private editor: HTMLTextAreaElement | null = null;
   private editing: {
     el: MarkEl;
@@ -216,6 +227,85 @@ export class Engine {
   setStyle(patch: Partial<Style>) {
     this.style = { ...this.style, ...patch };
     this.hooks.onStyleChange?.(this.style);
+  }
+
+  /** 开关白板：给屏幕加一层背景板 */
+  setBoard(on: boolean, color?: string) {
+    if (color) this.boardColor = color;
+    this.boardOn = on;
+    if (on) {
+      if (!this.boardRect) {
+        this.boardRect = svg("rect", { x: 0, y: 0, width: "100%", height: "100%" });
+        this.boardRect.setAttribute("class", "mk-board");
+        this.svg.insertBefore(this.boardRect, this.laserLayer);
+      }
+      this.boardRect.setAttribute("fill", this.boardColor);
+    } else if (this.boardRect) {
+      this.boardRect.remove();
+      this.boardRect = null;
+    }
+    this.hooks.onChange?.();
+  }
+
+  /** 触发一个工具栏命令 */
+  command(cmd: Command) {
+    this.hooks.onCommand?.(cmd);
+  }
+
+  /**
+   * 把当前画面导出成 PNG。
+   * 选中框、激光等临时图层不会导出。
+   */
+  async exportPNG(): Promise<Blob> {
+    const w = this.svg.clientWidth || window.innerWidth;
+    const h = this.svg.clientHeight || window.innerHeight;
+
+    const clone = this.svg.cloneNode(true) as SVGSVGElement;
+    clone.querySelector(".mk-selection")?.remove();
+    clone.querySelector(".mk-lasers")?.remove();
+    clone.removeAttribute("class");
+    clone.setAttribute("width", String(w));
+    clone.setAttribute("height", String(h));
+    clone.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    clone.setAttribute("xmlns", SVG_NS);
+
+    // 把页面样式内联进 SVG，否则导出后文字描边、混色等效果会丢失
+    const css: string[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        for (const rule of Array.from(sheet.cssRules)) css.push(rule.cssText);
+      } catch {
+        /* 跨域样式表读不到，跳过 */
+      }
+    }
+    if (css.length) {
+      const styleEl = document.createElementNS(SVG_NS, "style");
+      styleEl.textContent = css.join("\n");
+      clone.insertBefore(styleEl, clone.firstChild);
+    }
+
+    const text = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(
+      new Blob([text], { type: "image/svg+xml;charset=utf-8" }),
+    );
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("无法创建画布");
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/png"),
+      );
+      if (!blob) throw new Error("导出失败");
+      return blob;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
   // ------------------------------------------------------------ 渲染
@@ -1890,6 +1980,17 @@ export class Engine {
           e.preventDefault();
           this.setMode("draw");
           return;
+        // 应用内快捷键：白板 / 保存
+        case "w":
+        case "W":
+          e.preventDefault();
+          this.command("board");
+          return;
+        case "s":
+        case "S":
+          e.preventDefault();
+          this.command("save");
+          return;
         case "Delete":
         case "Backspace":
           e.preventDefault();
@@ -1930,6 +2031,13 @@ export class Engine {
       if ((e.key === "c" || e.key === "C") && mod && e.shiftKey) {
         e.preventDefault();
         this.clear();
+        return;
+      }
+
+      // ⌘/Ctrl + C：复制效果图
+      if ((e.key === "c" || e.key === "C") && mod) {
+        e.preventDefault();
+        this.command("copy");
         return;
       }
 

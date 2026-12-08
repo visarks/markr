@@ -26,6 +26,9 @@ const ICONS = {
   number: `<circle cx="6" cy="12" r="3.2"/><path d="M12 8.2h8v7.6h-8z"/>`,
   rect: `<rect x="3.5" y="5.5" width="17" height="13" rx="1.5"/>`,
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="6.5"/>`,
+  board: `<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 15.5 8.5 11l4 3.5 3-2.5L21 16.5"/>`,
+  copy: `<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 6.5A2.5 2.5 0 0 0 12.5 4H5.5A2.5 2.5 0 0 0 3 6.5v7A2.5 2.5 0 0 0 5.5 16"/>`,
+  save: `<path d="M12 3.5v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/>`,
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -179,6 +182,18 @@ export class Toolbar {
         </div>
         <div class="mk-sep"></div>
         <div class="mk-group">
+          <button class="mk-btn mk-icon-btn" id="mk-board" title="白板 (W)">${ICON(
+            "board",
+          )}<span>白板</span></button>
+          <button class="mk-btn mk-icon-btn" id="mk-copy" title="复制效果图 (⌘C)">${ICON(
+            "copy",
+          )}<span>复制</span></button>
+          <button class="mk-btn mk-icon-btn" id="mk-save" title="保存图片 (S)">${ICON(
+            "save",
+          )}<span>保存</span></button>
+        </div>
+        <div class="mk-sep"></div>
+        <div class="mk-group">
           <button class="mk-btn mk-icon-btn" id="mk-clear" title="清空所有标注 (⌘⇧C)">${ICON(
             "clear",
           )}<span>清空</span></button>
@@ -328,6 +343,15 @@ export class Toolbar {
     this.el.querySelector("#mk-clear")!.addEventListener("click", () => {
       this.engine.clear();
       this.syncHistory();
+    });
+    this.el.querySelector("#mk-board")!.addEventListener("click", () => {
+      this.engine.command("board");
+    });
+    this.el.querySelector("#mk-copy")!.addEventListener("click", () => {
+      this.engine.command("copy");
+    });
+    this.el.querySelector("#mk-save")!.addEventListener("click", () => {
+      this.engine.command("save");
     });
     this.el.querySelector("#mk-exit")!.addEventListener("click", () => {
       void invoke("close_overlay");
@@ -494,6 +518,12 @@ export class Toolbar {
       .forEach((b) =>
         b.classList.toggle("active", b.dataset.tool === this.engine.tool),
       );
+  }
+
+  /** 同步白板按钮的选中状态 */
+  syncBoard(on: boolean) {
+    const btn = this.el.querySelector<HTMLButtonElement>("#mk-board");
+    btn?.classList.toggle("active", on);
   }
 
   syncMode(mode: Mode) {

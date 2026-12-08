@@ -9,7 +9,7 @@ const root = document.getElementById("app") as HTMLElement;
 
 const HINTS: Record<Mode, string> = {
   draw:
-    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 矩形按 Shift 画正方形 · 圆形按 Shift 画椭圆 · Esc 退出标注 · X 穿透 · D 选取 · M 标记",
+    "标记模式：拖拽绘制 · 鼠标停在已有标注上可直接拖动它（按住 Alt 强制绘制）· 矩形按 Shift 画正方形 · 圆形按 Shift 画椭圆 · Esc 退出标注 · X 穿透 · D 选取 · M 标记 · W 白板 · S 保存 · ⌘C 复制",
   pass:
     "穿透模式：鼠标事件已穿透到下层应用，可直接操作其它程序 · 鼠标移到上方工具栏或自己的标注上即可点击 · X 返回标记模式 · Esc 退出",
   select:
@@ -28,7 +28,92 @@ const syncModeToBackend = (mode: Mode) => {
   void invoke("set_mode_cmd", { mode }).catch(() => undefined);
 };
 
+/** 轻提示 */
+function toast(msg: string) {
+  let el = document.querySelector<HTMLElement>(".mk-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "mk-toast";
+    root.appendChild(el);
+  }
+  el.textContent = msg;
+  el.classList.add("show");
+  window.clearTimeout(Number(el.dataset.timer || 0));
+  el.dataset.timer = String(
+    window.setTimeout(() => el?.classList.remove("show"), 1800),
+  );
+}
+
+/** Blob -> base64 */
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) {
+    binary += String.fromCharCode(...buf.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** 白板 / 保存路径等设置 */
+let boardColor = "#ffffff";
+let saveDir = "";
+
+async function loadExtraSettings() {
+  try {
+    const saved = await invoke<Record<string, string>>("get_settings");
+    boardColor = saved.boardColor || "#ffffff";
+    saveDir = saved.saveDir || "";
+    engine.setBoard(engine.boardOn, boardColor);
+  } catch {
+    /* 忽略读取错误 */
+  }
+}
+
+function toggleBoard() {
+  const on = !engine.boardOn;
+  engine.setBoard(on, boardColor);
+  toolbar.syncBoard(on);
+  toast(on ? "已开启白板" : "已关闭白板");
+}
+
+async function copyImage() {
+  try {
+    const blob = await engine.exportPNG();
+    try {
+      await invoke("copy_image", { data: await blobToBase64(blob) });
+    } catch {
+      // 退回到网页剪贴板
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+    }
+    toast("已复制到剪贴板");
+  } catch {
+    toast("复制失败");
+  }
+}
+
+async function saveImage() {
+  try {
+    const blob = await engine.exportPNG();
+    const path = await invoke<string>("save_image", {
+      dir: saveDir || null,
+      data: await blobToBase64(blob),
+    });
+    toast(`已保存：${path}`);
+  } catch (e) {
+    console.error(e);
+    toast("保存失败");
+  }
+}
+
 const engine = new Engine(root, {
+  onCommand: (cmd) => {
+    if (cmd === "board") toggleBoard();
+    else if (cmd === "copy") void copyImage();
+    else if (cmd === "save") void saveImage();
+  },
   onModeChange: (mode) => {
     toolbar.syncMode(mode);
     toolbar.setHint(HINTS[mode] ?? HINTS.draw);
@@ -48,6 +133,7 @@ toolbar.syncMode("draw");
 toolbar.setHint(HINTS.draw);
 
 void toolbar.loadSettings();
+void loadExtraSettings();
 
 // 后端广播模式变化
 void listen<string>("mode:changed", (e) => {
@@ -57,16 +143,20 @@ void listen<string>("mode:changed", (e) => {
 // 后端广播设置变化（主窗口修改时同步过来）
 void listen("settings:changed", () => {
   void toolbar.loadSettings();
+void loadExtraSettings();
 });
 
 // 每次打开标注层都开启一个新会话
 void listen("overlay:open", () => {
   engine.clear();
+  engine.setBoard(false, boardColor);
+  toolbar.syncBoard(false);
   engine.select(null);
   engine.setMode("draw");
   toolbar.syncMode("draw");
   toolbar.setHint(HINTS.draw);
   void toolbar.loadSettings();
+void loadExtraSettings();
   // 覆盖层窗口刚被重新定位 / 缩放，工具栏矩形可能已经变了，必须重新上报
   reportToolbarRect(true);
   window.setTimeout(() => reportToolbarRect(true), 120);

@@ -74,6 +74,17 @@
           <div class="card">
             <div class="row">
               <div class="row-text">
+                <div class="row-title">保存路径</div>
+                <div class="row-desc">保存图片时写入的目录。</div>
+              </div>
+              <div class="row-control control-inline">
+                <input class="path-input" id="save-dir" type="text" spellcheck="false" />
+                <button class="btn-ghost small" id="open-save-dir">打开</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-text">
                 <div class="row-title">外观</div>
                 <div class="row-desc">选择设置窗口的配色主题。</div>
               </div>
@@ -142,6 +153,13 @@
               <div class="kbd-item"><span>序号</span><span class="keycap">N</span></div>
             </div>
 
+            <div class="kbd-group">画面</div>
+            <div class="kbd-grid">
+              <div class="kbd-item"><span>白板</span><span class="keycap">W</span></div>
+              <div class="kbd-item"><span>复制</span><span class="keycap">⌘C</span></div>
+              <div class="kbd-item"><span>保存</span><span class="keycap">S</span></div>
+            </div>
+
             <div class="kbd-group">编辑操作</div>
             <div class="kbd-grid">
               <div class="kbd-item"><span>撤销</span><span class="keycap">⌘Z</span></div>
@@ -191,6 +209,18 @@
                   <input type="checkbox" id="fill-toggle" /> 开启
                 </label>
                 <input type="color" id="fill" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">白板颜色</div>
+                <div class="row-desc">开启白板时覆盖屏幕的背景色。</div>
+              </div>
+              <div class="row-control control-inline">
+                <input type="color" id="board-color" />
               </div>
             </div>
           </div>

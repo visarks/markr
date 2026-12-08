@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "settings",
-        "title": "markr 设置",
+        "title": "设置",
         "url": "settings.html",
         "width": 840,
         "height": 560,
