@@ -74,17 +74,6 @@
           <div class="card">
             <div class="row">
               <div class="row-text">
-                <div class="row-title">保存路径</div>
-                <div class="row-desc">保存图片时写入的目录。</div>
-              </div>
-              <div class="row-control control-inline">
-                <input class="path-input" id="save-dir" type="text" spellcheck="false" />
-                <button class="btn-ghost small" id="open-save-dir">打开</button>
-              </div>
-            </div>
-
-            <div class="row">
-              <div class="row-text">
                 <div class="row-title">外观</div>
                 <div class="row-desc">选择设置窗口的配色主题。</div>
               </div>
@@ -96,7 +85,21 @@
                 </div>
               </div>
             </div>
+          </div>
 
+          <div class="card">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">保存路径</div>
+                <div class="row-desc">保存图片时写入的目录。</div>
+              </div>
+              <div class="row-control control-inline">
+                <div class="path-wrap">
+                  <input class="path-input" id="save-dir" type="text" spellcheck="false" />
+                  <button class="path-pick" id="pick-save-dir" title="选择目录">选择</button>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 

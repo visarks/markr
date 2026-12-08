@@ -469,9 +469,18 @@ fn save_image(
 
 /// 把 base64 编码的 PNG 复制到系统剪贴板
 #[tauri::command]
-fn copy_image(data: String) -> Result<(), String> {
+fn copy_image(app: AppHandle, data: String) -> Result<(), String> {
     let bytes = base64_decode(&data).map_err(|e| format!("图片数据解码失败: {e}"))?;
-    copy_png_to_clipboard(&bytes)
+    if objc2::MainThreadMarker::new().is_some() {
+        return copy_png_to_clipboard(&bytes);
+    }
+    // 不在主线程时切过去执行
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(copy_png_to_clipboard(&bytes));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
 }
 
 /// base64 解码（去掉可能存在的 data URL 前缀）
@@ -702,6 +711,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             // 关闭设置窗口时只隐藏，应用继续驻留在托盘
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

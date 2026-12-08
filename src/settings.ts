@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { open } from "@tauri-apps/plugin-dialog";
 
 const PALETTE = [
   "#ff3b30",
@@ -34,6 +35,22 @@ function showView(view: string) {
   if (location.hash.replace("#", "") !== view) {
     history.replaceState(null, "", `#${view}`);
   }
+}
+
+/** 轻提示 */
+function toast(msg: string) {
+  let el = document.querySelector<HTMLElement>(".toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.classList.add("show");
+  window.clearTimeout(Number(el.dataset.timer || 0));
+  el.dataset.timer = String(
+    window.setTimeout(() => el?.classList.remove("show"), 1800),
+  );
 }
 
 function initNav() {
@@ -116,12 +133,21 @@ function initSaveDir() {
   input.addEventListener("change", () => {
     void save({ saveDir: input.value.trim() });
   });
-  $("#open-save-dir").addEventListener("click", () => {
-    const dir = input.value.trim();
-    if (!dir) return;
-    void openPath(dir).catch(() => {
-      void openUrl(`file://${dir}`).catch(() => undefined);
-    });
+  $("#pick-save-dir").addEventListener("click", async () => {
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择保存目录",
+        defaultPath: input.value.trim() || undefined,
+      });
+      const dir = Array.isArray(picked) ? picked[0] : picked;
+      if (!dir) return;
+      input.value = dir;
+      void save({ saveDir: dir });
+    } catch {
+      toast("无法打开目录选择器");
+    }
   });
 }
 
