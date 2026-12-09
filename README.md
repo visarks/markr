@@ -176,8 +176,13 @@ npx tauri signer generate -w ~/.tauri/markr.key -p ""
 
 | 工作流 | 触发条件 | 作用 |
 | --- | --- | --- |
-| `.github/workflows/release.yml` | 推送 `v*` tag / 手动触发 | 构建 macOS 通用版本、签名、创建 Release 与 `latest.json` |
+| `.github/workflows/release.yml` | 推送 `v*` tag / 手动触发 | 矩阵构建 macOS(Apple Silicon / Intel)、Windows x64、Linux x64，签名后创建 Release 与 `latest.json`，全部平台构建完成后统一发布 |
 | `.github/workflows/ci.yml` | 推送 / 提交 PR 到 `main` | 前端类型检查、前端构建、Rust `cargo check` |
+| `.github/actions/install-deps` | 被上面两个工作流复用 | 安装前端依赖：强制 IPv4 优先，npm ci → npm install(镜像源) → pnpm 三重兜底，避免 runner 拉包卡死 |
+
+> **平台差异**：「复制 / 保存」时用屏幕截图作为背景，目前只有 macOS 实现了
+> （`screencapture` + `NSWindow.sharingType` 排除标注层）。
+> Windows / Linux 上标注、区域标记等功能正常，但导出的图片只有标注、没有屏幕背景。
 
 ## 常用命令
 
