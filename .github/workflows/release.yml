@@ -1,0 +1,56 @@
+name: Release
+
+# 推送 tag（如 v0.2.0）时构建并发布新版本，
+# 同时生成自动更新需要的 latest.json / *.sig 签名文件。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag，例如 v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建并发布
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建并发布
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 签名私钥（Settings → Secrets and variables → Actions）
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: "Markr ${{ github.event.inputs.tag || github.ref_name }}"
+          releaseBody: |
+            查看完整更新说明：[CHANGELOG](https://github.com/visarks/markr/releases)
+
+            本次发布包含自动更新所需的 `latest.json` 与签名文件，
+            应用内「关于 → 检查更新」即可获取新版本。
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          # 同时构建 Apple Silicon 与 Intel 版本
+          args: --target universal-apple-darwin

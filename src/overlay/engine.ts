@@ -23,6 +23,14 @@ interface BBox {
   h: number;
 }
 
+/** 区域标记：一块矩形区域（视口坐标） */
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 /** 缩放开始时对元素几何的快照，保证每帧都相对原始状态计算 */
 interface Geom {
   x1: number;
@@ -51,6 +59,11 @@ const HANDLE_CURSOR: Record<Handle, string> = {
 type DragState =
   | null
   | { kind: "draw"; el: MarkEl }
+  | { kind: "region"; x0: number; y0: number }
+  /** 拖动区域边框：移动区域 */
+  | { kind: "region-move"; ox: number; oy: number; box: Rect }
+  /** 拖动区域手柄：调整区域大小 */
+  | { kind: "region-resize"; handle: Handle; box: Rect }
   | { kind: "move"; ids: string[]; ox: number; oy: number }
   | { kind: "marquee"; x0: number; y0: number }
   | { kind: "part"; el: MarkEl; part: "badge" | "label"; ox: number; oy: number }
@@ -89,6 +102,16 @@ export interface EngineHooks {
   onStyleChange?: (style: Style) => void;
   onSeqChange?: (seq: number) => void;
   onSelect?: (el: MarkEl | null, count: number) => void;
+  /** 区域标记状态变化 */
+  onRegionChange?: (state: RegionState) => void;
+}
+
+/** 区域标记状态 */
+export interface RegionState {
+  /** 是否正在拖拽选取区域 */
+  picking: boolean;
+  /** 已选中的区域（null 表示未选取） */
+  region: Rect | null;
 }
 
 /**
@@ -118,6 +141,7 @@ export class Engine {
   private scene: SVGGElement;
   private laserLayer: SVGGElement;
   private selectionLayer: SVGGElement;
+  private regionLayer: SVGGElement;
 
   els: MarkEl[] = [];
   mode: Mode = "draw";
@@ -150,6 +174,14 @@ export class Engine {
   boardOn = false;
   /** 白板颜色 */
   boardColor = "#ffffff";
+  /** 区域标记：已选中的区域（null 表示当前是整屏标注） */
+  region: Rect | null = null;
+  /** 区域标记：是否处于「拖拽选取区域」阶段 */
+  regionPicking = false;
+  /** 区域标记：拖拽过程中的临时区域 */
+  private regionDraft: Rect | null = null;
+  /** 区域标记：重新选取区域时暂存的旧区域，取消选取后恢复 */
+  private regionBackup: Rect | null = null;
   private editor: HTMLTextAreaElement | null = null;
   private editing: {
     el: MarkEl;
@@ -179,6 +211,9 @@ export class Engine {
     this.svg.appendChild(this.laserLayer);
     this.svg.appendChild(this.scene);
     this.svg.appendChild(this.selectionLayer);
+    // 区域遮罩压在标注之上，但要在选中框之下，手柄才不会被盖住
+    this.regionLayer = svg("g", { class: "mk-region" });
+    this.svg.insertBefore(this.regionLayer, this.selectionLayer);
     root.appendChild(this.svg);
 
     const c = document.createElement("canvas");
@@ -187,6 +222,8 @@ export class Engine {
     this.bindPointer();
     this.bindKeyboard();
     this.loop();
+    // 窗口尺寸变化后区域遮罩要跟着重画
+    window.addEventListener("resize", () => this.renderRegion());
   }
 
   // ------------------------------------------------------------ 样式与状态
@@ -244,12 +281,235 @@ export class Engine {
       this.boardRect.remove();
       this.boardRect = null;
     }
+    this.syncBoardRect();
     this.hooks.onChange?.();
+  }
+
+  /**
+   * 白板底板的范围。
+   * 区域标记模式下只把选中的那块区域刷成白板，区域外保持原样。
+   */
+  private syncBoardRect() {
+    if (!this.boardRect) return;
+    const r = this.region;
+    if (r) {
+      this.boardRect.setAttribute("x", String(r.x));
+      this.boardRect.setAttribute("y", String(r.y));
+      this.boardRect.setAttribute("width", String(r.w));
+      this.boardRect.setAttribute("height", String(r.h));
+    } else {
+      this.boardRect.setAttribute("x", "0");
+      this.boardRect.setAttribute("y", "0");
+      this.boardRect.setAttribute("width", "100%");
+      this.boardRect.setAttribute("height", "100%");
+    }
   }
 
   /** 触发一个工具栏命令 */
   command(cmd: Command) {
     this.hooks.onCommand?.(cmd);
+  }
+
+  // ------------------------------------------------------------ 区域标记
+
+  /** 当前是否处于区域标记状态（正在选取区域，或已经有区域） */
+  get regionActive(): boolean {
+    return this.regionPicking || this.region !== null;
+  }
+
+  /** 区域标记状态（供外部同步界面用） */
+  regionState(): RegionState {
+    return { picking: this.regionPicking, region: this.region };
+  }
+
+  /**
+   * 开始 / 结束区域标记。
+   * 已经有区域时再次调用会重新进入「选取区域」阶段。
+   */
+  toggleRegion() {
+    if (this.regionPicking) {
+      this.cancelRegion();
+    } else {
+      this.startRegion();
+    }
+  }
+
+  /** 进入「选取区域」阶段：用户拖拽出要标注的区域 */
+  startRegion() {
+    // 选取区域必须在标记模式下进行
+    if (this.mode !== "draw") this.setMode("draw");
+    // 重新选取时把旧区域暂存起来，取消选取后还能恢复
+    if (this.region) this.regionBackup = this.region;
+    this.region = null;
+    this.regionPicking = true;
+    this.regionDraft = null;
+    this.renderRegion();
+    this.hooks.onRegionChange?.(this.regionState());
+  }
+
+  /** 取消正在进行的区域选取 */
+  cancelRegion() {
+    this.regionPicking = false;
+    this.regionDraft = null;
+    // 取消选取：恢复之前暂存的区域
+    if (this.regionBackup) {
+      this.region = this.regionBackup;
+      this.regionBackup = null;
+    }
+    this.renderRegion();
+    this.hooks.onRegionChange?.(this.regionState());
+  }
+
+  /** 重置区域标记状态（不触发回调，用于打开标注层时清场） */
+  resetRegion() {
+    this.regionPicking = false;
+    this.regionDraft = null;
+    this.region = null;
+    this.regionBackup = null;
+    this.renderRegion();
+  }
+
+  /** 结束区域标记：解除区域限制，回到整屏标注（区域内已有的标注保留） */
+  endRegion() {
+    this.regionPicking = false;
+    this.regionDraft = null;
+    this.region = null;
+    this.regionBackup = null;
+    this.renderRegion();
+    this.hooks.onRegionChange?.(this.regionState());
+  }
+
+  /** 区域的边界 */
+  private regionBounds(): {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null {
+    const r = this.region;
+    if (!r) return null;
+    return { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
+  }
+
+  /** 区域始终保持在屏幕范围内 */
+  private clampRegionToViewport() {
+    const r = this.region;
+    if (!r) return;
+    const W = this.svg.clientWidth || window.innerWidth;
+    const H = this.svg.clientHeight || window.innerHeight;
+    r.w = Math.min(r.w, W);
+    r.h = Math.min(r.h, H);
+    r.x = Math.min(Math.max(r.x, 0), W - r.w);
+    r.y = Math.min(Math.max(r.y, 0), H - r.h);
+  }
+
+  /** 把坐标限制在区域内 */
+  private clampToRegion(pt: Pt): Pt {
+    const b = this.regionBounds();
+    if (!b) return pt;
+    return {
+      x: Math.min(Math.max(pt.x, b.left), b.right),
+      y: Math.min(Math.max(pt.y, b.top), b.bottom),
+      t: pt.t,
+    };
+  }
+
+  /** 把标注元素限制在区域内 */
+  private clampElToRegion(el: MarkEl) {
+    const b = this.regionBounds();
+    if (!b) return;
+    const cx = (v: number, lo: number, hi: number) =>
+      Math.min(Math.max(v, lo), hi);
+    el.x1 = cx(el.x1, b.left, b.right);
+    el.y1 = cx(el.y1, b.top, b.bottom);
+    el.x2 = cx(el.x2, b.left, b.right);
+    el.y2 = cx(el.y2, b.top, b.bottom);
+    if (el.pts) {
+      for (const p of el.pts) {
+        p.x = cx(p.x, b.left, b.right);
+        p.y = cx(p.y, b.top, b.bottom);
+      }
+    }
+  }
+
+  /** 绘制区域遮罩与边框 */
+  private renderRegion() {
+    this.regionLayer.replaceChildren();
+    // 白板底板跟着区域走：区域标记下只填充选中的区域
+    this.syncBoardRect();
+    const W = this.svg.clientWidth || window.innerWidth;
+    const H = this.svg.clientHeight || window.innerHeight;
+
+    // 正在拖拽时只显示虚线预览，选定之后才把区域外压暗
+    const draft = this.regionDraft;
+    const active = this.region;
+    const box = active ?? draft;
+    if (!box) return;
+
+    if (active) {
+      // 区域外压暗（中间挖空区域本身）
+      const dim = svg("path", {
+        d:
+          `M0 0H${W}V${H}H0Z ` +
+          `M${active.x} ${active.y}H${active.x + active.w}` +
+          `V${active.y + active.h}H${active.x}Z`,
+        "fill-rule": "evenodd",
+        class: "mk-region-dim",
+      });
+      this.regionLayer.appendChild(dim);
+    }
+
+    const border = svg("rect", {
+      x: box.x,
+      y: box.y,
+      width: box.w,
+      height: box.h,
+      class: active ? "mk-region-box" : "mk-region-box is-draft",
+    });
+    this.regionLayer.appendChild(border);
+
+    // 已选中的区域：边框可拖动（移动区域），边角有手柄可调整大小
+    if (active) {
+      const t = 6; // 边框热区半宽
+      const edges: [number, number, number, number][] = [
+        [active.x, active.y - t, active.w, t * 2],
+        [active.x, active.y + active.h - t, active.w, t * 2],
+        [active.x - t, active.y, t * 2, active.h],
+        [active.x + active.w - t, active.y, t * 2, active.h],
+      ];
+      for (const [x, y, w, h] of edges) {
+        this.regionLayer.appendChild(
+          svg("rect", {
+            x,
+            y,
+            width: w,
+            height: h,
+            fill: "transparent",
+            stroke: "transparent",
+            class: "mk-region-edge",
+            "data-region-move": "1",
+          }),
+        );
+      }
+      for (const handle of HANDLES) {
+        const p = handlePoint(active.x, active.y, active.w, active.h, handle);
+        this.regionLayer.appendChild(
+          svg("rect", {
+            x: p.x - 6,
+            y: p.y - 6,
+            width: 12,
+            height: 12,
+            rx: 2,
+            fill: "#ffffff",
+            stroke: "#0a84ff",
+            "stroke-width": 1.5,
+            class: "mk-region-handle",
+            "data-region-handle": handle,
+            cursor: HANDLE_CURSOR[handle],
+          }),
+        );
+      }
+    }
   }
 
   /**
@@ -263,6 +523,8 @@ export class Engine {
     const clone = this.svg.cloneNode(true) as SVGSVGElement;
     clone.querySelector(".mk-selection")?.remove();
     clone.querySelector(".mk-lasers")?.remove();
+    // 区域标记的遮罩 / 边框只是辅助线，不导出
+    clone.querySelector(".mk-region")?.remove();
     clone.removeAttribute("class");
     clone.setAttribute("width", String(w));
     clone.setAttribute("height", String(h));
@@ -292,16 +554,44 @@ export class Engine {
       const img = new Image();
       img.src = url;
       await img.decode();
+      // 区域标记：只导出选中的那块区域
+      const crop = this.region;
+      const cw = crop ? Math.max(1, Math.round(crop.w)) : w;
+      const ch = crop ? Math.max(1, Math.round(crop.h)) : h;
+
       const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = cw;
+      canvas.height = ch;
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("无法创建画布");
-      // 背景（未开启白板时是屏幕截图）
+      // 背景（未开启白板时是屏幕截图；标注层不参与截屏，所以背景是干净的）
       if (background) {
-        ctx.drawImage(background, 0, 0, w, h);
+        const size = sourceSize(background);
+        // 截图是显示器的物理像素，标注坐标是逻辑像素
+        const sx = size.w ? size.w / w : 1;
+        const sy = size.h ? size.h / h : 1;
+        if (crop) {
+          ctx.drawImage(
+            background,
+            crop.x * sx,
+            crop.y * sy,
+            crop.w * sx,
+            crop.h * sy,
+            0,
+            0,
+            cw,
+            ch,
+          );
+        } else {
+          ctx.drawImage(background, 0, 0, w, h);
+        }
       }
-      ctx.drawImage(img, 0, 0, w, h);
+      // 标注（SVG 渲染结果，按逻辑像素裁剪）
+      if (crop) {
+        ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, cw, ch);
+      } else {
+        ctx.drawImage(img, 0, 0, w, h);
+      }
       const blob = await new Promise<Blob | null>((res) =>
         canvas.toBlob((b) => res(b), "image/png"),
       );
@@ -956,6 +1246,47 @@ export class Engine {
       /* 某些环境下无法捕获指针，忽略 */
     }
 
+    // 区域标记：拖拽出要标注的区域
+    if (this.regionPicking) {
+      this.drag = { kind: "region", x0: pt.x, y0: pt.y };
+      this.regionDraft = { x: pt.x, y: pt.y, w: 0, h: 0 };
+      this.renderRegion();
+      return;
+    }
+
+    // 区域标记：拖动边框移动区域，拖动边角手柄调整大小
+    if (this.region) {
+      const target = e.target as Element | null;
+      const handleEl = target?.closest?.(
+        "[data-region-handle]",
+      ) as SVGElement | null;
+      if (handleEl) {
+        const handle = handleEl.getAttribute("data-region-handle") as Handle;
+        this.drag = {
+          kind: "region-resize",
+          handle,
+          box: { ...this.region },
+        };
+        return;
+      }
+      const edgeEl = target?.closest?.(
+        "[data-region-move]",
+      ) as SVGElement | null;
+      if (edgeEl) {
+        const r = this.region;
+        this.drag = {
+          kind: "region-move",
+          ox: pt.x - r.x,
+          oy: pt.y - r.y,
+          box: { ...r },
+        };
+        return;
+      }
+    }
+
+    // 区域标记：区域之外不响应任何操作
+    if (this.region && !inRect(pt, this.regionBounds()!)) return;
+
     if (this.mode === "select") {
       // 缩放手柄优先处理
       const handleEl = (e.target as Element | null)?.closest?.(
@@ -1102,12 +1433,46 @@ export class Engine {
   }
 
   private onPointerMove(e: PointerEvent) {
-    const pt = this.localPoint(e);
+    let pt = this.localPoint(e);
     const d = this.drag;
     if (!d) {
       this.updateHoverCursor(pt, e.altKey);
       return;
     }
+
+    if (d.kind === "region") {
+      this.regionDraft = {
+        x: Math.min(d.x0, pt.x),
+        y: Math.min(d.y0, pt.y),
+        w: Math.abs(pt.x - d.x0),
+        h: Math.abs(pt.y - d.y0),
+      };
+      this.renderRegion();
+      return;
+    }
+
+    if (d.kind === "region-move") {
+      this.region = {
+        x: pt.x - d.ox,
+        y: pt.y - d.oy,
+        w: d.box.w,
+        h: d.box.h,
+      };
+      this.clampRegionToViewport();
+      this.renderRegion();
+      return;
+    }
+
+    if (d.kind === "region-resize") {
+      const nb = this.resizedBox(d.box, d.handle, pt.x, pt.y);
+      this.region = { x: nb.x, y: nb.y, w: nb.w, h: nb.h };
+      this.clampRegionToViewport();
+      this.renderRegion();
+      return;
+    }
+
+    // 区域标记：所有绘制动作都限制在区域内
+    if (this.region) pt = this.clampToRegion(pt);
 
     if (d.kind === "draw") {
       const el = d.el;
@@ -1214,6 +1579,21 @@ export class Engine {
       /* ignore */
     }
     if (!d) return;
+    if (d.kind === "region") {
+      const r = this.regionDraft;
+      this.regionDraft = null;
+      this.regionPicking = false;
+      // 拖得太小视为误操作，取消选取
+      if (r && r.w >= 8 && r.h >= 8) {
+        this.region = r;
+        this.regionBackup = null;
+        this.renderRegion();
+        this.hooks.onRegionChange?.(this.regionState());
+      } else {
+        this.cancelRegion();
+      }
+      return;
+    }
     if (d.kind === "marquee") {
       const m = this.marquee;
       this.marquee = null;
@@ -1297,6 +1677,8 @@ export class Engine {
         p.y += dy;
       }
     }
+    // 区域标记：拖动后仍然不能超出区域
+    this.clampElToRegion(el);
   }
 
   // ------------------------------------------------------------ 选中框
@@ -1966,6 +2348,15 @@ export class Engine {
       switch (e.key) {
         case "Escape":
           e.preventDefault();
+          // 区域标记优先退出：取消选取 → 结束区域标注 → 才关闭标注层
+          if (this.regionPicking) {
+            this.cancelRegion();
+            return;
+          }
+          if (this.region) {
+            this.endRegion();
+            return;
+          }
           void invoke("close_overlay");
           return;
         // 应用内快捷键：切换标注模式
@@ -2180,6 +2571,20 @@ function withAlpha(hex: string, alpha: number): string {
   const b = parseInt(h.slice(4, 6), 16);
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return hex;
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** 取图片源的像素尺寸 */
+function sourceSize(src: CanvasImageSource): { w: number; h: number } {
+  if (src instanceof HTMLImageElement) {
+    return { w: src.naturalWidth || src.width, h: src.naturalHeight || src.height };
+  }
+  if (src instanceof HTMLVideoElement) {
+    return { w: src.videoWidth, h: src.videoHeight };
+  }
+  if (src instanceof HTMLCanvasElement) {
+    return { w: src.width, h: src.height };
+  }
+  return { w: 0, h: 0 };
 }
 
 function pathOf(pts: Pt[]): string {

@@ -26,13 +26,32 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+/// 标注层是否被排除在系统截屏之外。
+///
+/// * macOS：`NSWindow.sharingType = .none` 的窗口不会出现在 screencapture 结果里
+/// * Windows：`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`（同理）
+/// * 其它系统没有对应能力，导出时仍然临时隐藏标注层
+#[cfg(target_os = "macos")]
+const OVERLAY_EXCLUDED_FROM_CAPTURE: bool = true;
+#[cfg(not(target_os = "macos"))]
+const OVERLAY_EXCLUDED_FROM_CAPTURE: bool = false;
+
 const OVERLAY_LABEL: &str = "overlay";
 const SETTINGS_LABEL: &str = "settings";
 const TRAY_ID: &str = "markr-tray";
 
 /// 可在设置页修改的全局快捷键：(名称, 默认值)
 /// 模式切换（穿透 / 选取 / 标记）属于应用内快捷键，由标注层自行处理。
-const DEFAULT_HOTKEYS: [(&str, &str); 1] = [("toggle", "CmdOrCtrl+Shift+D")];
+const DEFAULT_HOTKEYS: [(&str, &str); 2] = [
+    ("toggle", "CmdOrCtrl+Shift+M"),
+    ("region", "CmdOrCtrl+Shift+D"),
+];
+
+/// 快捷键名称对应的中文名，用于冲突提示
+const HOTKEY_LABELS: [(&str, &str); 2] = [
+    ("toggle", "开始 / 结束标注"),
+    ("region", "开始 / 结束区域标注"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
@@ -60,6 +79,15 @@ impl Mode {
     }
 }
 
+/// 托盘菜单里与标注模式相关的条目。
+/// 空闲时显示「全屏标记 / 区域标记」，进入任意标注模式后换成「结束标记」。
+struct TrayItems {
+    menu: Menu<tauri::Wry>,
+    fullscreen: MenuItem<tauri::Wry>,
+    region: MenuItem<tauri::Wry>,
+    stop: MenuItem<tauri::Wry>,
+}
+
 #[derive(Default)]
 pub struct AppState {
     settings: Mutex<HashMap<String, String>>,
@@ -77,6 +105,10 @@ pub struct AppState {
     shortcuts: Mutex<HashMap<String, Shortcut>>,
     /// 打开标注层之前设置窗口是否可见（关闭标注层后恢复）
     settings_visible: AtomicBool,
+    /// 当前是否处于「区域标记」状态（只在这块区域内标注）
+    region_active: AtomicBool,
+    /// 托盘菜单条目，用于按标注状态切换菜单内容
+    tray: Mutex<Option<TrayItems>>,
 }
 
 /// 默认保存目录：用户桌面（不存在则用主目录）
@@ -120,15 +152,32 @@ fn settings_path(app: &AppHandle) -> Option<PathBuf> {
 /// 从磁盘读取设置，缺省值用默认值补齐
 fn load_settings(app: &AppHandle) -> HashMap<String, String> {
     let mut m = default_settings();
+    let mut saved: HashMap<String, String> = HashMap::new();
     if let Some(path) = settings_path(app) {
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(saved) = serde_json::from_str::<HashMap<String, String>>(&text) {
-                for (k, v) in saved {
-                    m.insert(k, v);
-                }
+            if let Ok(s) = serde_json::from_str::<HashMap<String, String>>(&text) {
+                saved = s;
             }
         }
     }
+    for (k, v) in &saved {
+        m.insert(k.clone(), v.clone());
+    }
+
+    // 旧版本「开始/结束标注」的默认快捷键是 ⌘⇧D，现在这个组合分配给了
+    // 「开始/结束区域标注」。用户没有自定义过（保存文件里没有 region 项）
+    // 时，把旧默认值迁移到 ⌘⇧M，避免两个功能抢同一个快捷键。
+    let region_default = DEFAULT_HOTKEYS
+        .iter()
+        .find(|(n, _)| *n == "region")
+        .map(|(_, v)| v.to_string())
+        .unwrap_or_default();
+    if saved.get("hotkey.region").is_none()
+        && m.get("hotkey.toggle").map(|s| s.as_str()) == Some(region_default.as_str())
+    {
+        m.insert("hotkey.toggle".into(), "CmdOrCtrl+Shift+M".into());
+    }
+
     m
 }
 
@@ -234,20 +283,40 @@ fn show_overlay(app: &AppHandle) {
     let Some(w) = overlay(app) else { return };
 
     let (x, y, width, height) = target_rect(app);
-    let _ = w.set_position(LogicalPosition::new(x, y));
-    let _ = w.set_size(LogicalSize::new(width, height));
+    // 只有目标显示器真的变了才调整窗口：
+    // 无谓的 resize 会让网页重新排版，工具栏就会跳一下
+    let cur_pos = w.outer_position().ok();
+    let cur_size = w.inner_size().ok();
+    let moved = cur_pos
+        .map(|p| (p.x as f64 - x).abs() > 1.0 || (p.y as f64 - y).abs() > 1.0)
+        .unwrap_or(true);
+    let resized = cur_size
+        .map(|s| (s.width as f64 - width).abs() > 1.0 || (s.height as f64 - height).abs() > 1.0)
+        .unwrap_or(true);
+    if moved {
+        let _ = w.set_position(LogicalPosition::new(x, y));
+    }
+    if resized {
+        let _ = w.set_size(LogicalSize::new(width, height));
+    }
     *app.state::<AppState>().window_origin.lock().unwrap() = [x, y];
     // 注意：不要清空 toolbar_rect。
     // 工具栏矩形是相对覆盖层视口的坐标，前端只在矩形变化时才上报；
     // 一旦这里清空，而窗口尺寸又和上次相同，前端就不会再上报，
     // 穿透模式下工具栏将永远无法点击。
     app.state::<AppState>().mark_rects.lock().unwrap().clear();
+    // 每次打开标注层都是新的一次会话，区域标记状态复位
+    app.state::<AppState>()
+        .region_active
+        .store(false, Ordering::Relaxed);
     apply_click_through(app, false);
     let _ = w.show();
     let _ = w.set_focus();
 
     set_mode(app, Mode::Draw);
     let _ = w.emit("overlay:open", ());
+    // 进入标注状态，托盘菜单换成「结束标记」
+    update_tray_menu(app, true);
 
     // 设置窗口让位给标注层，关闭标注层后再恢复
     if let Some(s) = app.get_webview_window(SETTINGS_LABEL) {
@@ -270,6 +339,12 @@ fn hide_overlay(app: &AppHandle) {
         let _ = w.emit("overlay:close", ());
     }
     set_mode(app, Mode::Draw);
+    // 关闭标注层时区域标记状态也要复位
+    app.state::<AppState>()
+        .region_active
+        .store(false, Ordering::Relaxed);
+    // 退出标注状态，托盘菜单恢复「全屏标记 / 区域标记」
+    update_tray_menu(app, false);
 
     // 之前打开着设置窗口的话，恢复它
     if app
@@ -289,6 +364,71 @@ fn toggle_overlay(app: &AppHandle) {
         show_overlay(app);
     }
 }
+
+/// 开始 / 结束区域标记。
+/// 标注层没打开时先打开，再进入「选取区域」阶段；
+/// 已经在区域标记状态时则结束它，回到整屏标注。
+fn toggle_region(app: &AppHandle) {
+    if !overlay_visible(app) {
+        show_overlay(app);
+        start_region(app);
+        return;
+    }
+    if app
+        .state::<AppState>()
+        .region_active
+        .load(Ordering::Relaxed)
+    {
+        stop_region(app);
+    } else {
+        start_region(app);
+    }
+}
+
+/// 开始区域标记：托盘菜单「区域标记」。
+/// 标注层没打开时先打开，再进入「选取区域」阶段。
+fn start_region_mode(app: &AppHandle) {
+    if !overlay_visible(app) {
+        show_overlay(app);
+    }
+    start_region(app);
+}
+
+/// 进入区域标记（由标注层负责拖拽选取区域）
+fn start_region(app: &AppHandle) {
+    app.state::<AppState>()
+        .region_active
+        .store(true, Ordering::Relaxed);
+    let _ = app.emit("region:start", ());
+}
+
+/// 结束区域标记
+fn stop_region(app: &AppHandle) {
+    app.state::<AppState>()
+        .region_active
+        .store(false, Ordering::Relaxed);
+    let _ = app.emit("region:end", ());
+}
+
+/// 让标注层不参与系统截屏。
+///
+/// macOS 上 `NSWindow.sharingType = .none` 的窗口不会出现在 screencapture 的结果里，
+/// 这样导出时就不用隐藏标注层：屏幕上的标注、工具栏始终可见，
+/// 截图得到的却是干净的背景。
+#[cfg(target_os = "macos")]
+fn exclude_overlay_from_capture(w: &tauri::WebviewWindow) {
+    let Ok(ptr) = w.ns_window() else { return };
+    unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        // NSWindowSharingType::None == 0
+        let _: () = msg_send![ptr as *mut AnyObject, setSharingType: 0usize];
+    }
+}
+
+/// 其它系统暂时没有对应能力，导出时仍然采用「临时隐藏标注层」的方案
+#[cfg(not(target_os = "macos"))]
+fn exclude_overlay_from_capture(_w: &tauri::WebviewWindow) {}
 
 /// 把应用激活到前台（macOS），避免窗口被其它应用挡住
 #[cfg(target_os = "macos")]
@@ -382,6 +522,21 @@ fn set_hotkey(
     let parsed = Shortcut::from_str(&shortcut)
         .map_err(|e| format!("无法识别的快捷键组合: {shortcut} ({e})"))?;
 
+    // 同一个组合不能同时绑定给两个功能
+    {
+        let shortcuts = state.shortcuts.lock().unwrap();
+        for (other, s) in shortcuts.iter() {
+            if other != &name && *s == parsed {
+                let label = HOTKEY_LABELS
+                    .iter()
+                    .find(|(n, _)| n == other)
+                    .map(|(_, l)| *l)
+                    .unwrap_or(other);
+                return Err(format!("该快捷键已被「{label}」占用"));
+            }
+        }
+    }
+
     // 先取出旧快捷键，释放锁后再操作系统快捷键，避免与事件回调互相等待
     let old = state.shortcuts.lock().unwrap().get(&name).copied();
     if let Some(o) = old {
@@ -421,6 +576,15 @@ fn close_overlay(app: AppHandle) {
 #[tauri::command]
 fn set_mode_cmd(app: AppHandle, mode: String) {
     set_mode(&app, Mode::from_str(&mode));
+}
+
+/// 标注层内部（Esc / 工具栏）改变区域标记状态时同步给后端，
+/// 这样托盘菜单 / 快捷键才知道当前是「开始」还是「结束」区域标记
+#[tauri::command]
+fn set_region_active(app: AppHandle, active: bool) {
+    app.state::<AppState>()
+        .region_active
+        .store(active, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -569,22 +733,29 @@ async fn capture_screen(app: AppHandle) -> Result<String, String> {
         .map(|i| i + 1)
         .unwrap_or(1);
 
-    // 临时隐藏标注层
-    let hidden = app
-        .get_webview_window(OVERLAY_LABEL)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    if hidden {
-        let h2 = app.clone();
-        app.run_on_main_thread(move || {
-            if let Some(w) = h2.get_webview_window(OVERLAY_LABEL) {
-                let _ = w.hide();
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        // 等待窗口真正消失
-        std::thread::sleep(Duration::from_millis(220));
-    }
+    // 支持「标注层不参与截屏」的系统（macOS / Windows）直接截图即可，
+    // 标注层不会出现在截图里，屏幕上的标注也就不会闪一下再消失。
+    // 其它系统没有这个能力，只能临时隐藏标注层。
+    let hidden = if OVERLAY_EXCLUDED_FROM_CAPTURE {
+        false
+    } else {
+        let visible = app
+            .get_webview_window(OVERLAY_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if visible {
+            let h2 = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = h2.get_webview_window(OVERLAY_LABEL) {
+                    let _ = w.hide();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            // 等待窗口真正消失
+            std::thread::sleep(Duration::from_millis(220));
+        }
+        visible
+    };
 
     // 截图
     let path = std::env::temp_dir().join(format!("markr-shot-{}.png", std::process::id()));
@@ -599,7 +770,7 @@ async fn capture_screen(app: AppHandle) -> Result<String, String> {
         ])
         .output();
 
-    // 恢复标注层
+    // 恢复标注层（只有临时隐藏过才需要）
     if hidden {
         let h2 = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -647,6 +818,77 @@ fn copy_png_to_clipboard(_bytes: &[u8]) -> Result<(), String> {
     Err("当前平台暂不支持复制图片到剪贴板".to_string())
 }
 
+/// ------------------------------------------------------------ 自动更新
+
+/// 可用更新的信息
+#[derive(Clone, serde::Serialize)]
+struct UpdateInfo {
+    /// 新版本号
+    version: String,
+    /// 当前版本号
+    current_version: String,
+    /// 更新说明
+    body: Option<String>,
+}
+
+/// 检查是否有新版本
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = updater.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current_version: u.current_version.clone(),
+        body: u.body.clone(),
+    }))
+}
+
+/// 下载并安装更新，完成后重启应用
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "没有可用的更新".to_string())?;
+
+    let handle = app.clone();
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                let _ = handle.emit(
+                    "update:progress",
+                    UpdateProgress {
+                        chunk_length,
+                        content_length,
+                    },
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 安装完成后重启应用（该调用不会返回）
+    app.request_restart();
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+/// 下载进度
+#[derive(Clone, serde::Serialize)]
+struct UpdateProgress {
+    /// 本次收到的字节数
+    chunk_length: usize,
+    /// 总字节数（未知时为 None）
+    content_length: Option<u64>,
+}
+
 /// 应用信息（关于页）
 #[tauri::command]
 fn get_app_info(app: AppHandle) -> HashMap<String, String> {
@@ -663,12 +905,26 @@ fn get_app_info(app: AppHandle) -> HashMap<String, String> {
 
 /// 菜单栏（托盘）图标
 fn setup_tray(app: &AppHandle) {
-    let settings = match MenuItem::with_id(app, "settings", "设置…", true, None::<&str>) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("创建托盘菜单项失败: {e}");
-            return;
+    let mk_item = |id: &str, text: &str| -> Option<MenuItem<tauri::Wry>> {
+        match MenuItem::with_id(app, id, text, true, None::<&str>) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                eprintln!("创建托盘菜单项失败: {e}");
+                None
+            }
         }
+    };
+    let Some(fullscreen) = mk_item("fullscreen", "全屏标记") else {
+        return;
+    };
+    let Some(region) = mk_item("region", "区域标记") else {
+        return;
+    };
+    let Some(stop) = mk_item("stop", "结束标记") else {
+        return;
+    };
+    let Some(settings) = mk_item("settings", "设置…") else {
+        return;
     };
     let sep = match PredefinedMenuItem::separator(app) {
         Ok(i) => i,
@@ -684,7 +940,11 @@ fn setup_tray(app: &AppHandle) {
             return;
         }
     };
-    let menu = match Menu::with_items(app, &[&settings, &sep, &quit]) {
+    // 空闲时的菜单：全屏标记 / 区域标记 ── 设置… ── 退出
+    let menu = match Menu::with_items(
+        app,
+        &[&fullscreen, &region, &sep, &settings, &sep, &quit],
+    ) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("创建托盘菜单失败: {e}");
@@ -700,6 +960,9 @@ fn setup_tray(app: &AppHandle) {
         .icon_as_template(false)
         .tooltip("markr · 屏幕标注工具")
         .on_menu_event(|app, event| match event.id().as_ref() {
+            "fullscreen" => show_overlay(app),
+            "region" => start_region_mode(app),
+            "stop" => hide_overlay(app),
             "settings" => show_settings(app),
             _ => {}
         })
@@ -718,6 +981,44 @@ fn setup_tray(app: &AppHandle) {
 
     if let Err(e) = builder.build(app) {
         eprintln!("托盘图标创建失败: {e}");
+        return;
+    }
+
+    // 记下菜单条目，进入 / 退出标注时用来切换菜单内容
+    let state = app.state::<AppState>();
+    let mut guard = state.tray.lock().unwrap();
+    *guard = Some(TrayItems {
+        menu,
+        fullscreen,
+        region,
+        stop,
+    });
+}
+
+/// 按当前标注状态刷新托盘菜单。
+/// 空闲：全屏标记 / 区域标记；标注中：只留「结束标记」。
+fn update_tray_menu(app: &AppHandle, annotating: bool) {
+    let state = app.state::<AppState>();
+    let guard = state.tray.lock().unwrap();
+    let Some(items) = guard.as_ref() else { return };
+
+    if annotating {
+        // 隐藏「全屏标记 / 区域标记」，换成「结束标记」
+        report_menu_err(items.menu.insert(&items.stop, 0), "插入结束标记");
+        report_menu_err(items.menu.remove(&items.fullscreen), "移除全屏标记");
+        report_menu_err(items.menu.remove(&items.region), "移除区域标记");
+    } else {
+        // 恢复「全屏标记 / 区域标记」，去掉「结束标记」
+        report_menu_err(items.menu.insert(&items.fullscreen, 0), "插入全屏标记");
+        report_menu_err(items.menu.insert(&items.region, 1), "插入区域标记");
+        report_menu_err(items.menu.remove(&items.stop), "移除结束标记");
+    }
+}
+
+/// 托盘菜单动态增删失败时打印日志，方便排查
+fn report_menu_err(res: tauri::Result<()>, what: &str) {
+    if let Err(e) = res {
+        eprintln!("更新托盘菜单失败（{what}）: {e}");
     }
 }
 
@@ -784,12 +1085,16 @@ pub fn run() {
 
                     if name == "toggle" {
                         toggle_overlay(app);
+                    } else if name == "region" {
+                        toggle_region(app);
                     }
                 })
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // 自动更新
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             // 关闭设置窗口时只隐藏，应用继续驻留在托盘
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -806,10 +1111,15 @@ pub fn run() {
             let settings = load_settings(app.handle());
             let mut shortcuts = HashMap::new();
             for (name, _) in DEFAULT_HOTKEYS {
+                let fallback = DEFAULT_HOTKEYS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.to_string())
+                    .unwrap_or_default();
                 let acc = settings
                     .get(&format!("hotkey.{name}"))
                     .cloned()
-                    .unwrap_or_else(|| "CmdOrCtrl+Shift+M".to_string());
+                    .unwrap_or(fallback);
                 if let Ok(s) = Shortcut::from_str(&acc) {
                     shortcuts.insert(name.to_string(), s);
                 }
@@ -824,6 +1134,8 @@ pub fn run() {
                 click_through: AtomicBool::new(false),
                 shortcuts: Mutex::new(shortcuts),
                 settings_visible: AtomicBool::new(false),
+                region_active: AtomicBool::new(false),
+                tray: Mutex::new(None),
             });
 
             // 注册全局快捷键（setup 钩子里 state 才可用）
@@ -869,6 +1181,7 @@ pub fn run() {
             // 托盘常驻图标（先创建托盘，再隐藏 Dock 图标）
             setup_tray(app.handle());
 
+
             // macOS：隐藏 Dock 图标，程序只以托盘图标的形式存在
             #[cfg(target_os = "macos")]
             {
@@ -896,6 +1209,12 @@ pub fn run() {
             .visible(false)
             .build()?;
 
+            // 标注层不参与系统截屏：导出时无需隐藏，标注不会闪一下再消失
+            if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
+                exclude_overlay_from_capture(&w);
+            }
+
+
             // 应用主题
             apply_theme(app.handle());
 
@@ -908,9 +1227,12 @@ pub fn run() {
             open_overlay,
             close_overlay,
             set_mode_cmd,
+            set_region_active,
             get_mode,
             quit_app,
             get_app_info,
+            check_update,
+            install_update,
             save_image,
             copy_image,
             capture_screen,

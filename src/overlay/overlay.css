@@ -395,6 +395,45 @@ body {
   pointer-events: all;
 }
 
+/* ------------------------------------------------------------ 区域标记 */
+
+.mk-region {
+  pointer-events: none;
+}
+
+/* 区域外压暗（中间是挖空） */
+.mk-region-dim {
+  fill: rgba(0, 0, 0, 0.45);
+}
+
+/* 区域边框 */
+.mk-region-box {
+  fill: none;
+  stroke: #0a84ff;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 4px rgba(10, 132, 255, 0.95));
+}
+
+/* 拖拽中的预览框：用橙色区分「正在选取」，
+   并加发光保证在浅色 / 深色背景上都看得清 */
+.mk-region-box.is-draft {
+  stroke: #ff9f0a;
+  stroke-width: 3;
+  stroke-dasharray: 8 5;
+  filter: drop-shadow(0 0 5px rgba(255, 159, 10, 0.95));
+}
+
+/* 区域边框热区：可拖动移动区域 */
+.mk-region-edge {
+  pointer-events: all;
+  cursor: move;
+}
+
+/* 区域缩放手柄 */
+.mk-region-handle {
+  pointer-events: all;
+}
+
 /* ---------------------------------------------------------- 白板 / 轻提示 */
 
 .mk-board {
@@ -425,15 +464,4 @@ body {
 .mk-toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
-}
-
-/* 标注层刚显示、布局未稳定时先隐藏工具栏，避免位置跳动 */
-#app.mk-opening .mk-toolbar,
-#app.mk-opening .mk-hint {
-  opacity: 0;
-}
-
-.mk-toolbar,
-.mk-hint {
-  transition: opacity 0.16s ease;
 }

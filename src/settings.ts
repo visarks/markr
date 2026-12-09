@@ -345,18 +345,132 @@ function initLinks() {
     if (e.key === "Escape" && modal && !modal.hidden) closeModal();
   });
 
-  const update = document.getElementById("check-update");
-  update?.addEventListener("click", () => {
-    void openUrl("https://github.com/visarks/markr/releases").catch(() => {
-      window.open("https://github.com/visarks/markr/releases", "_blank");
-    });
+  initUpdate();
+}
+
+/* ------------------------------------------------------------ 自动更新 */
+
+const RELEASES_URL = "https://github.com/visarks/markr/releases";
+
+/** 当前版本号（从应用信息里读取） */
+let currentVersion = "";
+
+interface UpdateInfo {
+  version: string;
+  current_version: string;
+  body: string | null;
+}
+
+function openReleases() {
+  void openUrl(RELEASES_URL).catch(() => {
+    window.open(RELEASES_URL, "_blank");
   });
+}
+
+/** 更新弹窗 */
+function initUpdate() {
+  const modal = document.getElementById("update-modal");
+  const title = document.getElementById("update-title");
+  const version = document.getElementById("update-version");
+  const notes = document.getElementById("update-notes");
+  const progress = document.getElementById("update-progress");
+  const barFill = document.getElementById("update-bar-fill");
+  const progressText = document.getElementById("update-progress-text");
+  const nowBtn = document.getElementById("update-now");
+  const laterBtn = document.getElementById("update-later");
+  const checkBtn = document.getElementById("check-update");
+
+  const close = () => {
+    if (modal) modal.hidden = true;
+  };
+  modal?.querySelectorAll("[data-close]").forEach((el) => {
+    el.addEventListener("click", close);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !modal.hidden) close();
+  });
+
+  // 下载进度
+  void listen<{ chunk_length: number; content_length: number | null }>(
+    "update:progress",
+    (e) => {
+      const payload = e.payload;
+      const total = payload?.content_length ?? 0;
+      const done = payload?.chunk_length ?? 0;
+      if (barFill) {
+        barFill.style.width = total
+          ? `${Math.min(100, Math.round((done / total) * 100))}%`
+          : "100%";
+      }
+      if (progressText) {
+        progressText.textContent = total
+          ? `下载中 ${Math.round((done / total) * 100)}%（${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）`
+          : `下载中 ${(done / 1048576).toFixed(1)} MB`;
+      }
+    },
+  );
+
+  const startInstall = async () => {
+    if (!nowBtn || !progress) return;
+    nowBtn.setAttribute("disabled", "true");
+    laterBtn?.setAttribute("disabled", "true");
+    progress.hidden = false;
+    if (progressText) progressText.textContent = "正在下载…";
+    try {
+      await invoke("install_update");
+      // 安装完成后应用会自动重启
+    } catch (err) {
+      console.error(err);
+      toast("更新失败，请稍后再试");
+      nowBtn.removeAttribute("disabled");
+      laterBtn?.removeAttribute("disabled");
+      progress.hidden = true;
+    }
+  };
+  nowBtn?.addEventListener("click", () => void startInstall());
+
+  const check = async () => {
+    if (checkBtn) checkBtn.setAttribute("disabled", "true");
+    try {
+      const info = await invoke<UpdateInfo | null>("check_update");
+      if (!info) {
+        toast(
+          currentVersion
+            ? `已是最新版本（${currentVersion}）`
+            : "已是最新版本",
+        );
+        return;
+      }
+      if (title) title.textContent = `发现新版本 ${info.version}`;
+      if (version) {
+        version.textContent = `当前版本 ${info.current_version} → ${info.version}`;
+      }
+      if (notes) {
+        const text = (info.body ?? "").trim();
+        notes.textContent = text || "（该版本没有更新说明）";
+        notes.hidden = !text;
+      }
+      if (progress) progress.hidden = true;
+      nowBtn?.removeAttribute("disabled");
+      laterBtn?.removeAttribute("disabled");
+      if (modal) modal.hidden = false;
+    } catch (err) {
+      console.error(err);
+      toast("检查更新失败，打开发布页");
+      openReleases();
+    } finally {
+      checkBtn?.removeAttribute("disabled");
+    }
+  };
+
+  checkBtn?.addEventListener("click", () => void check());
 }
 
 async function loadAppInfo() {
   try {
     const info = await invoke<Record<string, string>>("get_app_info");
     const version = info.version ?? "—";
+    currentVersion = version;
     const side = document.getElementById("version-side");
     if (side) side.textContent = version;
     document.title = "设置";

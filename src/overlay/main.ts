@@ -16,6 +16,11 @@ const HINTS: Record<Mode, string> = {
     "选取模式：点击选中，拖拽移动 · 拖拽手柄可缩放 · 方向键微调（⌘/Ctrl + 方向键 一次 10 像素）· Delete 删除 · 工具栏可改选中标注的颜色与粗细",
 };
 
+/** 区域标记相关提示 */
+const HINT_PICK_REGION = "区域标记：拖拽鼠标选取一块区域，只在这块区域内标注 · Esc 取消";
+const HINT_REGION_ON =
+  "区域标记：只在选中的区域内标注 · 拖动边框移动区域 · 拖动边角调整大小 · Esc 退出区域标记 · ⌘C 复制 · ⌘S 保存";
+
 /**
  * 模式同步到后端。
  * 后端负责鼠标穿透等系统级行为，网页层改模式后必须通知后端；
@@ -79,7 +84,10 @@ function toggleBoard() {
 
 /**
  * 导出图片。
- * 没开白板时，先截一张屏幕作为背景，这样复制/保存出来的就是「屏幕 + 标注」。
+ *
+ * 标注层被设置成了「不参与系统截屏」，所以截出来的屏幕图天然不含
+ * 标注和工具栏 —— 屏幕上的一切都不用隐藏，标注不会闪一下再消失。
+ * 最后把 SVG 标注合成到背景上即可。
  */
 async function exportImage(): Promise<Blob> {
   let background: CanvasImageSource | null = null;
@@ -128,6 +136,15 @@ async function saveImage() {
   }
 }
 
+/** 按当前状态更新底部提示条 */
+function updateHint(regionHint?: string) {
+  if (regionHint) {
+    toolbar.setHint(regionHint);
+    return;
+  }
+  toolbar.setHint(HINTS[engine.mode] ?? HINTS.draw);
+}
+
 const engine = new Engine(root, {
   onCommand: (cmd) => {
     if (cmd === "board") toggleBoard();
@@ -136,12 +153,26 @@ const engine = new Engine(root, {
   },
   onModeChange: (mode) => {
     toolbar.syncMode(mode);
-    toolbar.setHint(HINTS[mode] ?? HINTS.draw);
+    // 区域标记进行中时保留区域提示
+    if (engine.regionActive) {
+      toolbar.setHint(
+        engine.regionPicking ? HINT_PICK_REGION : HINT_REGION_ON,
+      );
+    } else {
+      toolbar.setHint(HINTS[mode] ?? HINTS.draw);
+    }
     syncModeToBackend(mode);
   },
   onToolChange: () => toolbar.syncTool(),
   onSelect: (el, count) => toolbar.syncSelection(el, count),
   onChange: () => toolbar.syncHistory(),
+  onRegionChange: (state) => {
+    updateHint(state.picking ? HINT_PICK_REGION : state.region ? HINT_REGION_ON : undefined);
+    // 区域标记状态同步给后端，托盘菜单 / 快捷键才知道是「开始」还是「结束」
+    void invoke("set_region_active", {
+      active: state.picking || !!state.region,
+    }).catch(() => undefined);
+  },
 });
 
 const toolbar = new Toolbar(engine);
@@ -160,38 +191,25 @@ void listen<string>("mode:changed", (e) => {
   engine.setMode(e.payload as Mode);
 });
 
+// 后端广播：开始 / 结束区域标记
+void listen("region:start", () => {
+  engine.startRegion();
+});
+
+void listen("region:end", () => {
+  engine.endRegion();
+});
+
 // 后端广播设置变化（主窗口修改时同步过来）
 void listen("settings:changed", () => {
   void toolbar.loadSettings();
 void loadExtraSettings();
 });
 
-/**
- * 标注层窗口刚从后台显示时，网页布局还没跟上新的显示器尺寸，
- * 工具栏会先画在旧位置上再跳一下。
- * 这里先把它藏起来，等布局稳定后再显示。
- */
-function revealToolbarLater() {
-  root.classList.add("mk-opening");
-  const reveal = () => {
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => root.classList.remove("mk-opening")),
-    );
-  };
-  let timer = 0;
-  const onResize = () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(reveal, 90);
-  };
-  window.addEventListener("resize", onResize, { once: true });
-  // 兜底：即使没有 resize 事件，最多 260ms 后也要显示
-  window.setTimeout(reveal, 260);
-}
-
 // 每次打开标注层都开启一个新会话
 void listen("overlay:open", () => {
-  revealToolbarLater();
   engine.clear();
+  engine.resetRegion();
   engine.setBoard(false, boardColor);
   toolbar.syncBoard(false);
   engine.select(null);
@@ -207,6 +225,8 @@ void loadExtraSettings();
 
 void listen("overlay:close", () => {
   engine.select(null);
+  engine.resetRegion();
+  toolbar.setHint(HINTS.draw);
 });
 
 // 持续上报工具栏位置：穿透模式下后端据此判断鼠标是否悬停在工具栏上，

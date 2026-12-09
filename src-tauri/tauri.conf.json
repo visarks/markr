@@ -29,6 +29,16 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "active": true,
+      "dialog": false,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCODUwNkNBOEMyOEYzRDYKUldUVzh5aU15Z2FGdTUvZzNVVk1rZ1M1MHBqQjZndmZwWFBkd3FNWXRUVG0xVzRxUlRzVkgrTHkK",
+      "endpoints": [
+        "https://github.com/visarks/markr/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

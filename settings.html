@@ -121,6 +121,16 @@
               </div>
             </div>
 
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">开始 / 结束区域标注</div>
+                <div class="row-desc">全局快捷键，开启后先选取一块区域，只在区域内标注。</div>
+              </div>
+              <div class="row-control">
+                <button class="hotkey" data-name="region"></button>
+              </div>
+            </div>
+
             <div class="row row-static">
               <div class="row-text">
                 <div class="row-title">退出标注</div>
@@ -284,6 +294,29 @@
         </section>
       </main>
     </div>
+    <!-- 更新弹窗 -->
+    <div class="modal" id="update-modal" hidden>
+      <div class="modal-mask" data-close="update"></div>
+      <div class="modal-dialog modal-dialog-wide" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <span class="modal-title" id="update-title">发现新版本</span>
+          <button class="modal-close" data-close="update" aria-label="关闭">×</button>
+        </div>
+        <p class="update-version" id="update-version"></p>
+        <pre class="update-notes" id="update-notes" hidden></pre>
+        <div class="update-progress" id="update-progress" hidden>
+          <div class="update-bar">
+            <div class="update-bar-fill" id="update-bar-fill"></div>
+          </div>
+          <span class="update-progress-text" id="update-progress-text">下载中…</span>
+        </div>
+        <div class="update-actions">
+          <button class="btn-ghost" id="update-later" data-close="update">稍后</button>
+          <button class="btn-accent" id="update-now">立即更新</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 赞赏码弹窗 -->
     <div class="modal" id="sponsor-modal" hidden>
       <div class="modal-mask" data-close></div>
