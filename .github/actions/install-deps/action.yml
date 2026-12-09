@@ -17,6 +17,18 @@ runs:
         echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000" >> "$GITHUB_ENV"
         echo "NPM_CONFIG_FETCH_TIMEOUT=300000" >> "$GITHUB_ENV"
 
+    - name: 网络诊断
+      shell: bash
+      run: |
+        echo "node $(node -v) / npm $(npm -v)"
+        echo "-- DNS --"
+        getent hosts registry.npmjs.org || echo "解析失败"
+        echo "-- 连通性 --"
+        curl -sS -o /dev/null -w "  官方源 registry.npmjs.org : %{http_code} (%{time_total}s)\n" \
+          --max-time 20 https://registry.npmjs.org/ || echo "  官方源不可达"
+        curl -sS -o /dev/null -w "  镜像源 registry.npmmirror.com : %{http_code} (%{time_total}s)\n" \
+          --max-time 20 https://registry.npmmirror.com/ || echo "  镜像源不可达"
+
     - name: 安装依赖（npm ci · 官方源 + 缓存）
       id: npm_ci
       continue-on-error: true
