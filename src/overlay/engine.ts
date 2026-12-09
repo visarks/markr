@@ -183,8 +183,6 @@ export class Engine {
   picking = false;
   /** 选择范围时拖拽出来的矩形 */
   private pickDraft: Rect | null = null;
-  /** 选择范围时鼠标所在位置（用来画十字准星） */
-  private pickMouse: Pt | null = null;
   private editor: HTMLTextAreaElement | null = null;
   private editing: {
     el: MarkEl;
@@ -255,6 +253,7 @@ export class Engine {
         `mk-mode-${this.mode}`,
         this.mode === "select" ? "mk-select" : "",
         this.tool === "number" ? "mk-tool-number" : "",
+        this.picking ? "mk-picking" : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -402,6 +401,7 @@ export class Engine {
     this.picking = true;
     this.pickDraft = null;
     this.region = null;
+    this.syncClass();
     this.renderPicking();
     this.renderRegion();
     this.hooks.onPickingChange?.(true);
@@ -411,6 +411,7 @@ export class Engine {
   stopPicking() {
     this.picking = false;
     this.pickDraft = null;
+    this.syncClass();
     this.renderPicking();
     this.hooks.onPickingChange?.(false);
   }
@@ -433,30 +434,6 @@ export class Engine {
         class: "mk-pick-frame",
       }),
     );
-
-    // 鼠标位置的十字准星
-    const m = this.pickMouse;
-    if (m) {
-      const len = 14;
-      this.pickLayer.appendChild(
-        svg("line", {
-          x1: m.x - len,
-          y1: m.y,
-          x2: m.x + len,
-          y2: m.y,
-          class: "mk-pick-cross",
-        }),
-      );
-      this.pickLayer.appendChild(
-        svg("line", {
-          x1: m.x,
-          y1: m.y - len,
-          x2: m.x,
-          y2: m.y + len,
-          class: "mk-pick-cross",
-        }),
-      );
-    }
 
     // 拖拽中的选区
     const d = this.pickDraft;
@@ -1477,9 +1454,8 @@ export class Engine {
     const d = this.drag;
     if (!d) {
       if (this.picking) {
-        // 选择范围阶段：跟踪鼠标位置，画十字准星
-        this.pickMouse = pt;
-        this.renderPicking();
+        // 选择范围阶段：十字用系统光标绘制（跟鼠标完全同步），
+        // 这里只需要刷新拖拽预览框
         return;
       }
       this.updateHoverCursor(pt, e.altKey);
@@ -1630,6 +1606,7 @@ export class Engine {
       const r = this.pickDraft;
       this.pickDraft = null;
       this.picking = false;
+      this.syncClass();
       this.renderPicking();
       if (r && (r.w >= 8 || r.h >= 8)) {
         this.region = r;

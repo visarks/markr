@@ -409,16 +409,21 @@ body {
   stroke-dasharray: 12 10;
 }
 
-/* 鼠标位置的十字准星 */
-.mk-pick-cross {
-  stroke: #0a84ff;
-  stroke-width: 1.5;
-  stroke-linecap: round;
+/*
+ * 选择范围时的十字光标。
+ * 用自定义 SVG 光标而不是在画布上画十字：
+ * 系统光标永远精确跟随鼠标，不会出现「慢半拍」的滞后感。
+ * 白色描边打底，深色背景下也能看清。
+ */
+.mk-picking {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'><g stroke='white' stroke-width='4' stroke-linecap='round'><line x1='13' y1='2' x2='13' y2='10'/><line x1='13' y1='16' x2='13' y2='24'/><line x1='2' y1='13' x2='10' y2='13'/><line x1='16' y1='13' x2='24' y2='13'/></g><g stroke='%230a84ff' stroke-width='2' stroke-linecap='round'><line x1='13' y1='2' x2='13' y2='10'/><line x1='13' y1='16' x2='13' y2='24'/><line x1='2' y1='13' x2='10' y2='13'/><line x1='16' y1='13' x2='24' y2='13'/></g></svg>")
+    13 13,
+    crosshair;
 }
 
-/* 拖拽中的选区 */
+/* 拖拽中的选区：只描边，不遮住下面的内容 */
 .mk-pick-sel {
-  fill: rgba(10, 132, 255, 0.16);
+  fill: transparent;
   stroke: #0a84ff;
   stroke-width: 2;
 }
