@@ -57,7 +57,9 @@ jobs:
 
             本次发布包含自动更新所需的 `latest.json` 与签名文件，
             应用内「关于 → 检查更新」即可获取新版本。
-          releaseDraft: true
+          # 直接发布：草稿状态会让已发布的 Release 被打回草稿，
+          # 自动更新源会取不到 latest.json
+          releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
           # 同时构建 Apple Silicon 与 Intel 版本
