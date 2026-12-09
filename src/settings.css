@@ -421,12 +421,15 @@ input[type="range"] {
   cursor: pointer;
 }
 
-/* 滑块上的小圆点：用不透明的实心圆，避免出现半透明空心圆 */
+/* 滑块上的小圆点：用不透明的实心圆，避免出现半透明空心圆。
+   圆点比轨道高，需要用 margin-top 往上提 (轨道 4px - 圆点 15px) / 2，
+   否则圆点会整体偏下，跑到轨道下面去。 */
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 15px;
   height: 15px;
+  margin-top: -5.5px;
   border-radius: 50%;
   background: var(--accent);
   border: 2px solid #ffffff;
