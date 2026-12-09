@@ -17,8 +17,29 @@ permissions:
 
 jobs:
   release:
-    name: 构建并发布
-    runs-on: macos-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - name: macOS (Intel)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+          - name: Windows (x64)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc
+          - name: Linux (x64)
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu
+
     steps:
       - uses: actions/checkout@v4
 
@@ -29,21 +50,24 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
-      - name: 安装依赖
+      - name: 安装 Linux 系统依赖
+        if: matrix.os == 'ubuntu-22.04'
         run: |
-          # runner 直连 npm 官方源经常超时（触发 npm 的 "Exit handler never called!"），
-          # 换成镜像源并加重试，失败再回退 npm install
-          npm config set registry https://registry.npmmirror.com
-          npm config set fetch-retries 5
-          npm config set fetch-retry-maxtimeout 120000
-          npm ci --no-audit --no-fund --prefer-offline \
-            || npm install --no-audit --no-fund --prefer-offline
-          test -x node_modules/.bin/tauri
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: 安装前端依赖
+        uses: ./.github/actions/install-deps
 
       - name: 构建并发布
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # 签名私钥（Settings → Secrets and variables → Actions）
@@ -57,10 +81,29 @@ jobs:
 
             本次发布包含自动更新所需的 `latest.json` 与签名文件，
             应用内「关于 → 检查更新」即可获取新版本。
-          # 直接发布：草稿状态会让已发布的 Release 被打回草稿，
-          # 自动更新源会取不到 latest.json
-          releaseDraft: false
+          # 先建草稿，等所有平台的产物都上传完再统一发布
+          releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
-          # 同时构建 Apple Silicon 与 Intel 版本
-          args: --target universal-apple-darwin
+          args: ${{ matrix.args }}
+
+  publish:
+    name: 发布 Release
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 把草稿正式发布
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          for i in {1..10}; do
+            if gh release edit "$TAG" --draft=false; then
+              echo "已发布 $TAG"
+              exit 0
+            fi
+            echo "重试中…"
+            sleep 6
+          done
+          echo "::error::发布 Release 失败"
+          exit 1

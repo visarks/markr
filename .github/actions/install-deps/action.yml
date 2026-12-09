@@ -1,0 +1,55 @@
+name: 安装前端依赖
+description: |
+  安装前端依赖（node_modules）。
+  runner 直连 npm 官方源经常长时间无响应（npm 的 "Exit handler never called!"），
+  这里做多重兜底：官方源 + 缓存 → 镜像源 → pnpm，任一步成功即可。
+
+runs:
+  using: composite
+  steps:
+    - name: 调整 npm 网络参数
+      shell: bash
+      run: |
+        # 部分 runner 的 IPv6 不通，npm 会一直卡在连接上，强制优先 IPv4
+        echo "NODE_OPTIONS=--dns-result-order=ipv4first" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRIES=5" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=20000" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_TIMEOUT=300000" >> "$GITHUB_ENV"
+
+    - name: 安装依赖（npm ci · 官方源 + 缓存）
+      id: npm_ci
+      continue-on-error: true
+      timeout-minutes: 12
+      shell: bash
+      run: npm ci --no-audit --no-fund --prefer-offline
+
+    - name: 安装依赖（npm install · 镜像源）
+      id: npm_install
+      if: steps.npm_ci.outcome == 'failure'
+      continue-on-error: true
+      timeout-minutes: 15
+      shell: bash
+      run: |
+        npm config set registry https://registry.npmmirror.com
+        npm cache clean --force || true
+        npm install --no-audit --no-fund --prefer-offline
+
+    - name: 安装依赖（pnpm · 最后兜底）
+      id: pnpm_install
+      if: steps.npm_ci.outcome == 'failure' && steps.npm_install.outcome == 'failure'
+      continue-on-error: true
+      timeout-minutes: 15
+      shell: bash
+      run: |
+        corepack enable pnpm >/dev/null 2>&1 || npm i -g pnpm >/dev/null 2>&1 || true
+        pnpm install --prefer-offline
+
+    - name: 校验 tauri CLI
+      shell: bash
+      run: |
+        if [ ! -x node_modules/.bin/tauri ]; then
+          echo "::error::前端依赖安装失败，node_modules/.bin/tauri 缺失"
+          exit 1
+        fi
+        node_modules/.bin/tauri --version

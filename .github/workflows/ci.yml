@@ -21,16 +21,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: 安装依赖
-        run: |
-          # runner 直连 npm 官方源经常超时（触发 npm 的 "Exit handler never called!"），
-          # 换成镜像源并加重试，失败再回退 npm install
-          npm config set registry https://registry.npmmirror.com
-          npm config set fetch-retries 5
-          npm config set fetch-retry-maxtimeout 120000
-          npm ci --no-audit --no-fund --prefer-offline \
-            || npm install --no-audit --no-fund --prefer-offline
-          test -x node_modules/.bin/tauri
+      - name: 安装前端依赖
+        uses: ./.github/actions/install-deps
 
       - name: 前端类型检查
         run: npx tsc --noEmit
