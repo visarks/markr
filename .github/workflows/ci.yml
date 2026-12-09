@@ -23,10 +23,13 @@ jobs:
 
       - name: 安装依赖
         run: |
-          # runner 上偶尔会遇到 npm 的 "Exit handler never called!" ，
-          # 清一下缓存并准备 npm install 兜底
-          npm cache clean --force || true
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          # runner 直连 npm 官方源经常超时（触发 npm 的 "Exit handler never called!"），
+          # 换成镜像源并加重试，失败再回退 npm install
+          npm config set registry https://registry.npmmirror.com
+          npm config set fetch-retries 5
+          npm config set fetch-retry-maxtimeout 120000
+          npm ci --no-audit --no-fund --prefer-offline \
+            || npm install --no-audit --no-fund --prefer-offline
           test -x node_modules/.bin/tauri
 
       - name: 前端类型检查
