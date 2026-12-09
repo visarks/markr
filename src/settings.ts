@@ -359,6 +359,20 @@ interface UpdateInfo {
   body: string | null;
 }
 
+/** 托盘菜单「关于」：跳到设置里的对应页面 */
+function initTrayBridge() {
+  void listen<string>("settings:navigate", (e) => {
+    showView(e.payload || "about");
+  });
+
+  // 窗口刚创建、页面还没加载完时事件会丢，加载完成后补取一次
+  void invoke<string | null>("get_nav_view")
+    .then((view) => {
+      if (view) showView(view);
+    })
+    .catch(() => undefined);
+}
+
 /** 检查更新 */
 function initUpdate() {
   const checkBtn = document.getElementById("check-update") as
@@ -449,6 +463,7 @@ initSaveDir();
 initShortcuts();
 initActions();
 initLinks();
+initTrayBridge();
 void load();
 void loadAppInfo();
 

@@ -34,6 +34,7 @@ export default defineConfig(() => ({
         settings: "settings.html",
         overlay: "overlay.html",
         update: "update.html",
+        toast: "toast.html",
       },
     },
   },

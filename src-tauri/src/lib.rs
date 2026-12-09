@@ -38,6 +38,7 @@ const OVERLAY_EXCLUDED_FROM_CAPTURE: bool = false;
 
 const OVERLAY_LABEL: &str = "overlay";
 const UPDATE_LABEL: &str = "update";
+const TOAST_LABEL: &str = "toast";
 const SETTINGS_LABEL: &str = "settings";
 const TRAY_ID: &str = "markr-tray";
 
@@ -105,6 +106,10 @@ pub struct AppState {
     pending_update: Mutex<Option<PendingUpdate>>,
     /// 更新窗口要展示的版本信息
     update_info: Mutex<Option<UpdateInfo>>,
+    /// 轻提示窗口要显示的内容
+    toast_msg: Mutex<Option<String>>,
+    /// 设置窗口应该切换到的页面
+    nav_view: Mutex<Option<String>>,
 }
 
 /// 已下载、等待用户确认安装的更新包
@@ -403,6 +408,13 @@ fn activate_app() {}
 /// 打开设置窗口并切换到指定页面
 fn show_settings_view(app: &AppHandle, view: &str) {
     show_settings(app);
+    // 记下目标页面：窗口刚创建还没加载完时事件会丢，
+    // 页面加载后会自己来取一次
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state.nav_view.lock().unwrap();
+        *guard = Some(view.to_string());
+    }
     let _ = app.emit("settings:navigate", view);
 }
 
@@ -411,25 +423,19 @@ fn show_settings_view(app: &AppHandle, view: &str) {
 fn check_for_updates(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        use tauri_plugin_dialog::DialogExt;
         match check_update_inner(&handle).await {
             Ok(Some(info)) => {
                 let _ = open_update_window(handle.clone(), info);
             }
             Ok(None) => {
-                let _ = handle
-                    .dialog()
-                    .message(format!(
-                        "已是最新版本（{}）",
-                        handle.package_info().version
-                    ))
-                    .show(|_| {});
+                // 轻提示即可，不用弹系统对话框
+                let _ = show_toast(
+                    handle.clone(),
+                    format!("已是最新版本（{}）", handle.package_info().version),
+                );
             }
             Err(e) => {
-                let _ = handle
-                    .dialog()
-                    .message(format!("检查更新失败：{e}"))
-                    .show(|_| {});
+                let _ = show_toast(handle.clone(), format!("检查更新失败：{e}"));
             }
         }
     });
@@ -872,6 +878,64 @@ fn open_update_window(app: AppHandle, info: UpdateInfo) -> Result<(), String> {
     Ok(())
 }
 
+/// 显示一个轻提示（类似 message.info），几秒后自动消失
+#[tauri::command]
+fn show_toast(app: AppHandle, message: String) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state.toast_msg.lock().unwrap();
+        *guard = Some(message);
+    }
+
+    // 已经存在就直接复用并重新显示
+    if let Some(w) = app.get_webview_window(TOAST_LABEL) {
+        let _ = w.show();
+        let _ = app.emit("toast:show", ());
+        return Ok(());
+    }
+
+    // 贴在当前显示器底部中央，不抢焦点
+    let (dx, dy, dw, dh) = target_rect(&app);
+    let (tw, th) = (360.0_f64, 64.0_f64);
+    let tx = dx + (dw - tw) / 2.0;
+    let ty = dy + dh - th - 90.0;
+
+    WebviewWindowBuilder::new(&app, TOAST_LABEL, WebviewUrl::App("toast.html".into()))
+        .title("提示")
+        .inner_size(tw, th)
+        .position(tx, ty)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .focused(false)
+        .skip_taskbar(true)
+        .shadow(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// 取轻提示的内容
+#[tauri::command]
+fn get_toast_msg(state: State<AppState>) -> Option<String> {
+    state.toast_msg.lock().unwrap().clone()
+}
+
+/// 关闭轻提示窗口
+#[tauri::command]
+fn close_toast(app: AppHandle) {
+    if let Some(w) = app.get_webview_window(TOAST_LABEL) {
+        let _ = w.close();
+    }
+}
+
+/// 设置窗口应该切换到的页面（页面加载后自己来取，避免错过事件）
+#[tauri::command]
+fn get_nav_view(state: State<AppState>) -> Option<String> {
+    state.nav_view.lock().unwrap().clone()
+}
+
 /// 取待展示的更新信息（更新窗口加载时调用）
 #[tauri::command]
 fn get_update_info(state: State<AppState>) -> Option<UpdateInfo> {
@@ -1150,6 +1214,8 @@ pub fn run() {
                 tray: Mutex::new(None),
                 pending_update: Mutex::new(None),
                 update_info: Mutex::new(None),
+                toast_msg: Mutex::new(None),
+                nav_view: Mutex::new(None),
             });
 
             // 注册全局快捷键（setup 钩子里 state 才可用）
@@ -1250,6 +1316,10 @@ pub fn run() {
             install_update,
             open_update_window,
             get_update_info,
+            show_toast,
+            get_toast_msg,
+            close_toast,
+            get_nav_view,
             save_image,
             copy_image,
             capture_screen,
