@@ -24,7 +24,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -32,7 +32,12 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: 安装依赖
-        run: npm ci
+        run: |
+          # runner 上偶尔会遇到 npm 的 "Exit handler never called!" ，
+          # 清一下缓存并准备 npm install 兜底
+          npm cache clean --force || true
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          test -x node_modules/.bin/tauri
 
       - name: 构建并发布
         uses: tauri-apps/tauri-action@v0
