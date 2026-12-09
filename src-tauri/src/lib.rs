@@ -109,6 +109,14 @@ pub struct AppState {
     region_active: AtomicBool,
     /// 托盘菜单条目，用于按标注状态切换菜单内容
     tray: Mutex<Option<TrayItems>>,
+    /// 已下载、等待用户确认安装的更新包
+    pending_update: Mutex<Option<PendingUpdate>>,
+}
+
+/// 已下载、等待用户确认安装的更新包
+struct PendingUpdate {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
 }
 
 /// 默认保存目录：用户桌面（不存在则用主目录）
@@ -446,6 +454,33 @@ fn activate_app() {
 
 #[cfg(not(target_os = "macos"))]
 fn activate_app() {}
+
+/// 打开设置窗口并切换到指定页面
+fn show_settings_view(app: &AppHandle, view: &str) {
+    show_settings(app);
+    let _ = app.emit("settings:navigate", view);
+}
+
+/// 托盘菜单「检查更新」：直接检查，有新版本就弹出下载 / 安装窗口
+fn check_for_updates(app: &AppHandle) {
+    // 先把设置窗口打开到「关于」页，检查结果有地方显示
+    show_settings_view(app, "about");
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match check_update_inner(&handle).await {
+            Ok(Some(info)) => {
+                let _ = handle.emit("update:available", info);
+            }
+            Ok(None) => {
+                let _ = handle.emit("update:none", ());
+            }
+            Err(e) => {
+                let _ = handle.emit("update:error", e);
+            }
+        }
+    });
+}
 
 /// 显示设置窗口并置于前台
 fn show_settings(app: &AppHandle) {
@@ -834,6 +869,11 @@ struct UpdateInfo {
 /// 检查是否有新版本
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    check_update_inner(&app).await
+}
+
+/// 检查更新（内部实现，设置页与托盘菜单共用）
+async fn check_update_inner(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
     use tauri_plugin_updater::UpdaterExt;
 
     let updater = app.updater().map_err(|e| e.to_string())?;
@@ -845,9 +885,9 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
-/// 下载并安装更新，完成后重启应用
+/// 只下载更新包，不做安装。下载完成后等用户点「安装」再装。
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
+async fn download_update(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
 
     let updater = app.updater().map_err(|e| e.to_string())?;
@@ -858,8 +898,8 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "没有可用的更新".to_string())?;
 
     let handle = app.clone();
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk_length, content_length| {
                 let _ = handle.emit(
                     "update:progress",
@@ -873,6 +913,26 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         )
         .await
         .map_err(|e| e.to_string())?;
+
+    let state = app.state::<AppState>();
+    let mut guard = state.pending_update.lock().unwrap();
+    *guard = Some(PendingUpdate { update, bytes });
+    Ok(())
+}
+
+/// 安装已经下载好的更新包，然后重启应用
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let pending = {
+        let state = app.state::<AppState>();
+        let mut guard = state.pending_update.lock().unwrap();
+        guard.take()
+    };
+    let Some(pending) = pending else {
+        return Err("更新包不存在，请重新下载".to_string());
+    };
+
+    pending.update.install(&pending.bytes).map_err(|e| e.to_string())?;
 
     // 安装完成后重启应用（该调用不会返回）
     app.request_restart();
@@ -923,6 +983,12 @@ fn setup_tray(app: &AppHandle) {
     let Some(stop) = mk_item("stop", "结束标记") else {
         return;
     };
+    let Some(update) = mk_item("update", "检查更新") else {
+        return;
+    };
+    let Some(about) = mk_item("about", "关于") else {
+        return;
+    };
     let Some(settings) = mk_item("settings", "设置…") else {
         return;
     };
@@ -940,10 +1006,20 @@ fn setup_tray(app: &AppHandle) {
             return;
         }
     };
-    // 空闲时的菜单：全屏标记 / 区域标记 ── 设置… ── 退出
+    // 空闲时的菜单：全屏标记 / 区域标记 ── 检查更新 / 关于 ── 设置… ── 退出
     let menu = match Menu::with_items(
         app,
-        &[&fullscreen, &region, &sep, &settings, &sep, &quit],
+        &[
+            &fullscreen,
+            &region,
+            &sep,
+            &update,
+            &about,
+            &sep,
+            &settings,
+            &sep,
+            &quit,
+        ],
     ) {
         Ok(m) => m,
         Err(e) => {
@@ -963,6 +1039,8 @@ fn setup_tray(app: &AppHandle) {
             "fullscreen" => show_overlay(app),
             "region" => start_region_mode(app),
             "stop" => hide_overlay(app),
+            "update" => check_for_updates(app),
+            "about" => show_settings_view(app, "about"),
             "settings" => show_settings(app),
             _ => {}
         })
@@ -1136,6 +1214,7 @@ pub fn run() {
                 settings_visible: AtomicBool::new(false),
                 region_active: AtomicBool::new(false),
                 tray: Mutex::new(None),
+                pending_update: Mutex::new(None),
             });
 
             // 注册全局快捷键（setup 钩子里 state 才可用）
@@ -1232,6 +1311,7 @@ pub fn run() {
             quit_app,
             get_app_info,
             check_update,
+            download_update,
             install_update,
             save_image,
             copy_image,

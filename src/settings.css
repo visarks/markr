@@ -902,6 +902,17 @@ input[type="color"] {
   gap: 8px;
 }
 
+.update-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 检查中的按钮 */
+#check-update:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 /* ---------------------------------------------------------- 轻提示 */
 
 .toast {

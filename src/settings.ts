@@ -361,12 +361,6 @@ interface UpdateInfo {
   body: string | null;
 }
 
-function openReleases() {
-  void openUrl(RELEASES_URL).catch(() => {
-    window.open(RELEASES_URL, "_blank");
-  });
-}
-
 /** 更新弹窗 */
 function initUpdate() {
   const modal = document.getElementById("update-modal");
@@ -376,18 +370,113 @@ function initUpdate() {
   const progress = document.getElementById("update-progress");
   const barFill = document.getElementById("update-bar-fill");
   const progressText = document.getElementById("update-progress-text");
-  const nowBtn = document.getElementById("update-now");
-  const laterBtn = document.getElementById("update-later");
-  const checkBtn = document.getElementById("check-update");
+  const closeBtn = document.getElementById("update-close");
+  const secondaryBtn = document.getElementById("update-secondary") as
+    | HTMLButtonElement
+    | null;
+  const downloadBtn = document.getElementById("update-download") as
+    | HTMLButtonElement
+    | null;
+  const installBtn = document.getElementById("update-install") as
+    | HTMLButtonElement
+    | null;
+  const checkBtn = document.getElementById("check-update") as
+    | HTMLButtonElement
+    | null;
+
+  if (
+    !modal ||
+    !title ||
+    !version ||
+    !notes ||
+    !progress ||
+    !barFill ||
+    !progressText ||
+    !secondaryBtn ||
+    !downloadBtn ||
+    !installBtn ||
+    !checkBtn
+  ) {
+    return;
+  }
+
+  const checkText = checkBtn.textContent ?? "检查更新";
+
+  /** 弹窗状态：发现新版本 → 下载中 → 下载完成 → 安装中 */
+  type Stage = "available" | "downloading" | "ready" | "installing";
+
+  /** 当前展示中的新版本信息 */
+  let info: UpdateInfo | null = null;
+
+  const setStage = (stage: Stage) => {
+    const busy = stage === "downloading" || stage === "installing";
+    progress.hidden =
+      stage !== "downloading" && stage !== "ready" && stage !== "installing";
+    secondaryBtn.hidden = stage !== "available" && stage !== "ready";
+    downloadBtn.hidden = stage !== "available";
+    installBtn.hidden = stage !== "ready";
+    if (closeBtn) closeBtn.hidden = busy;
+    secondaryBtn.textContent = stage === "ready" ? "取消" : "稍后";
+    downloadBtn.disabled = busy;
+    installBtn.disabled = busy;
+
+    if (stage === "downloading") {
+      title.textContent = `正在下载 ${info?.version ?? ""}`;
+    } else if (stage === "installing") {
+      title.textContent = "正在安装…";
+    } else if (stage === "ready") {
+      title.textContent = "下载完成";
+    } else {
+      title.textContent = `发现新版本 ${info?.version ?? ""}`;
+    }
+  };
 
   const close = () => {
-    if (modal) modal.hidden = true;
+    modal.hidden = true;
   };
-  modal?.querySelectorAll("[data-close]").forEach((el) => {
-    el.addEventListener("click", close);
+
+  /** 展示新版本信息，进入「等待下载」状态 */
+  const showAvailable = (data: UpdateInfo) => {
+    info = data;
+    version.textContent = `当前版本 ${data.current_version} → ${data.version}`;
+    const body = (data.body ?? "").trim();
+    notes.textContent = body || "（该版本没有更新说明）";
+    notes.hidden = false;
+    if (barFill) barFill.style.width = "0%";
+    progressText.textContent = "准备下载…";
+    setStage("available");
+    modal.hidden = false;
+  };
+
+  secondaryBtn.addEventListener("click", close);
+  closeBtn?.addEventListener("click", close);
+
+  // 下载更新包（不安装）
+  downloadBtn.addEventListener("click", () => {
+    setStage("downloading");
+    progressText.textContent = "正在下载…";
+    void invoke("download_update")
+      .then(() => {
+        if (barFill) barFill.style.width = "100%";
+        progressText.textContent = "下载完成，点击「安装并重启」完成更新";
+        setStage("ready");
+      })
+      .catch((err) => {
+        console.error(err);
+        toast("下载失败，请重试");
+        setStage("available");
+      });
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && modal && !modal.hidden) close();
+
+  // 安装已下载的更新包，随后应用会自动重启
+  installBtn.addEventListener("click", () => {
+    setStage("installing");
+    progressText.textContent = "正在安装…";
+    void invoke("install_update").catch((err) => {
+      console.error(err);
+      toast("安装失败，请重试");
+      setStage("ready");
+    });
   });
 
   // 下载进度
@@ -402,68 +491,55 @@ function initUpdate() {
           ? `${Math.min(100, Math.round((done / total) * 100))}%`
           : "100%";
       }
-      if (progressText) {
-        progressText.textContent = total
-          ? `下载中 ${Math.round((done / total) * 100)}%（${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）`
-          : `下载中 ${(done / 1048576).toFixed(1)} MB`;
-      }
+      progressText.textContent = total
+        ? `正在下载 ${Math.round((done / total) * 100)}%（${(done / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）`
+        : `正在下载 ${(done / 1048576).toFixed(1)} MB`;
     },
   );
 
-  const startInstall = async () => {
-    if (!nowBtn || !progress) return;
-    nowBtn.setAttribute("disabled", "true");
-    laterBtn?.setAttribute("disabled", "true");
-    progress.hidden = false;
-    if (progressText) progressText.textContent = "正在下载…";
-    try {
-      await invoke("install_update");
-      // 安装完成后应用会自动重启
-    } catch (err) {
-      console.error(err);
-      toast("更新失败，请稍后再试");
-      nowBtn.removeAttribute("disabled");
-      laterBtn?.removeAttribute("disabled");
-      progress.hidden = true;
-    }
-  };
-  nowBtn?.addEventListener("click", () => void startInstall());
+  // 托盘菜单「检查更新」的结果
+  void listen<UpdateInfo>("update:available", (e) => showAvailable(e.payload));
+  void listen("update:none", () => {
+    toast(currentVersion ? `已是最新版本（${currentVersion}）` : "已是最新版本");
+  });
+  void listen<string>("update:error", (e) => {
+    toast(`检查更新失败：${e.payload}`);
+    // 网络不通之类的问题，直接把发布页打开，用户可以手动下载
+    void openUrl(RELEASES_URL).catch(() => {
+      window.open(RELEASES_URL, "_blank");
+    });
+  });
 
-  const check = async () => {
-    if (checkBtn) checkBtn.setAttribute("disabled", "true");
-    try {
-      const info = await invoke<UpdateInfo | null>("check_update");
-      if (!info) {
-        toast(
-          currentVersion
-            ? `已是最新版本（${currentVersion}）`
-            : "已是最新版本",
-        );
-        return;
-      }
-      if (title) title.textContent = `发现新版本 ${info.version}`;
-      if (version) {
-        version.textContent = `当前版本 ${info.current_version} → ${info.version}`;
-      }
-      if (notes) {
-        const text = (info.body ?? "").trim();
-        notes.textContent = text || "（该版本没有更新说明）";
-        notes.hidden = !text;
-      }
-      if (progress) progress.hidden = true;
-      nowBtn?.removeAttribute("disabled");
-      laterBtn?.removeAttribute("disabled");
-      if (modal) modal.hidden = false;
-    } catch (err) {
-      console.error(err);
-      toast("检查更新失败，打开发布页");
-      openReleases();
-    } finally {
-      checkBtn?.removeAttribute("disabled");
-    }
-  };
+  // 托盘菜单「关于」：跳到设置里的关于页
+  void listen<string>("settings:navigate", (e) => {
+    showView(e.payload || "about");
+  });
 
-  checkBtn?.addEventListener("click", () => void check());
+  // 设置页里的「检查更新」按钮
+  checkBtn.addEventListener("click", () => {
+    checkBtn.disabled = true;
+    checkBtn.textContent = "检查中…";
+    void invoke<UpdateInfo | null>("check_update")
+      .then((info) => {
+        if (!info) {
+          toast(
+            currentVersion
+              ? `已是最新版本（${currentVersion}）`
+              : "已是最新版本",
+          );
+          return;
+        }
+        showAvailable(info);
+      })
+      .catch((err) => {
+        console.error(err);
+        toast("检查更新失败，请稍后再试");
+      })
+      .finally(() => {
+        checkBtn.disabled = false;
+        checkBtn.textContent = checkText;
+      });
+  });
 }
 
 async function loadAppInfo() {
