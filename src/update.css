@@ -1,0 +1,141 @@
+:root {
+  color-scheme: light dark;
+  --upd-bg: #f6f6f8;
+  --upd-panel: #ffffff;
+  --upd-text: #1c1c1e;
+  --upd-dim: #8a8a8e;
+  --upd-border: rgba(0, 0, 0, 0.09);
+  --upd-accent: #0a84ff;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --upd-bg: #1c1c1e;
+    --upd-panel: #2c2c2e;
+    --upd-text: #f2f3f5;
+    --upd-dim: #98989d;
+    --upd-border: rgba(255, 255, 255, 0.12);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--upd-bg);
+  color: var(--upd-text);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.upd {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 16px 18px 14px;
+}
+
+.upd-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.upd-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+}
+
+.upd-title {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.upd-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--upd-dim);
+}
+
+.upd-notes {
+  flex: 1;
+  margin: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--upd-panel);
+  border: 1px solid var(--upd-border);
+  color: var(--upd-dim);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.upd-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upd-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--upd-border);
+  overflow: hidden;
+}
+
+.upd-bar-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff453a, #ff9f0a);
+  transition: width 0.2s ease;
+}
+
+.upd-progress-text {
+  font-size: 11.5px;
+  color: var(--upd-dim);
+}
+
+.upd-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.upd-btn {
+  appearance: none;
+  border: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.upd-btn-ghost {
+  background: var(--upd-border);
+  color: var(--upd-dim);
+}
+
+.upd-btn-accent {
+  background: linear-gradient(135deg, #ff453a, #ff9f0a);
+  color: #fff;
+}
+
+.upd-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

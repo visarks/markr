@@ -37,21 +37,16 @@ const OVERLAY_EXCLUDED_FROM_CAPTURE: bool = true;
 const OVERLAY_EXCLUDED_FROM_CAPTURE: bool = false;
 
 const OVERLAY_LABEL: &str = "overlay";
+const UPDATE_LABEL: &str = "update";
 const SETTINGS_LABEL: &str = "settings";
 const TRAY_ID: &str = "markr-tray";
 
 /// 可在设置页修改的全局快捷键：(名称, 默认值)
 /// 模式切换（穿透 / 选取 / 标记）属于应用内快捷键，由标注层自行处理。
-const DEFAULT_HOTKEYS: [(&str, &str); 2] = [
-    ("toggle", "CmdOrCtrl+Shift+M"),
-    ("region", "CmdOrCtrl+Shift+D"),
-];
+const DEFAULT_HOTKEYS: [(&str, &str); 1] = [("toggle", "CmdOrCtrl+Shift+M")];
 
 /// 快捷键名称对应的中文名，用于冲突提示
-const HOTKEY_LABELS: [(&str, &str); 2] = [
-    ("toggle", "开始 / 结束标注"),
-    ("region", "开始 / 结束区域标注"),
-];
+const HOTKEY_LABELS: [(&str, &str); 1] = [("toggle", "开始 / 结束标注")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
@@ -83,9 +78,6 @@ impl Mode {
 /// 空闲时显示「全屏标记 / 区域标记」，进入任意标注模式后换成「结束标记」。
 struct TrayItems {
     menu: Menu<tauri::Wry>,
-    fullscreen: MenuItem<tauri::Wry>,
-    region: MenuItem<tauri::Wry>,
-    stop: MenuItem<tauri::Wry>,
 }
 
 #[derive(Default)]
@@ -111,6 +103,8 @@ pub struct AppState {
     tray: Mutex<Option<TrayItems>>,
     /// 已下载、等待用户确认安装的更新包
     pending_update: Mutex<Option<PendingUpdate>>,
+    /// 更新窗口要展示的版本信息
+    update_info: Mutex<Option<UpdateInfo>>,
 }
 
 /// 已下载、等待用户确认安装的更新包
@@ -323,8 +317,6 @@ fn show_overlay(app: &AppHandle) {
 
     set_mode(app, Mode::Draw);
     let _ = w.emit("overlay:open", ());
-    // 进入标注状态，托盘菜单换成「结束标记」
-    update_tray_menu(app, true);
 
     // 设置窗口让位给标注层，关闭标注层后再恢复
     if let Some(s) = app.get_webview_window(SETTINGS_LABEL) {
@@ -351,8 +343,6 @@ fn hide_overlay(app: &AppHandle) {
     app.state::<AppState>()
         .region_active
         .store(false, Ordering::Relaxed);
-    // 退出标注状态，托盘菜单恢复「全屏标记 / 区域标记」
-    update_tray_menu(app, false);
 
     // 之前打开着设置窗口的话，恢复它
     if app
@@ -371,51 +361,6 @@ fn toggle_overlay(app: &AppHandle) {
     } else {
         show_overlay(app);
     }
-}
-
-/// 开始 / 结束区域标记。
-/// 标注层没打开时先打开，再进入「选取区域」阶段；
-/// 已经在区域标记状态时则结束它，回到整屏标注。
-fn toggle_region(app: &AppHandle) {
-    if !overlay_visible(app) {
-        show_overlay(app);
-        start_region(app);
-        return;
-    }
-    if app
-        .state::<AppState>()
-        .region_active
-        .load(Ordering::Relaxed)
-    {
-        stop_region(app);
-    } else {
-        start_region(app);
-    }
-}
-
-/// 开始区域标记：托盘菜单「区域标记」。
-/// 标注层没打开时先打开，再进入「选取区域」阶段。
-fn start_region_mode(app: &AppHandle) {
-    if !overlay_visible(app) {
-        show_overlay(app);
-    }
-    start_region(app);
-}
-
-/// 进入区域标记（由标注层负责拖拽选取区域）
-fn start_region(app: &AppHandle) {
-    app.state::<AppState>()
-        .region_active
-        .store(true, Ordering::Relaxed);
-    let _ = app.emit("region:start", ());
-}
-
-/// 结束区域标记
-fn stop_region(app: &AppHandle) {
-    app.state::<AppState>()
-        .region_active
-        .store(false, Ordering::Relaxed);
-    let _ = app.emit("region:end", ());
 }
 
 /// 让标注层不参与系统截屏。
@@ -461,22 +406,30 @@ fn show_settings_view(app: &AppHandle, view: &str) {
     let _ = app.emit("settings:navigate", view);
 }
 
-/// 托盘菜单「检查更新」：直接检查，有新版本就弹出下载 / 安装窗口
+/// 托盘菜单「检查更新」：直接检查，不打扰设置窗口。
+/// 有新版本就弹一个独立的小更新窗口，已是最新则用系统弹窗提示。
 fn check_for_updates(app: &AppHandle) {
-    // 先把设置窗口打开到「关于」页，检查结果有地方显示
-    show_settings_view(app, "about");
-
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        use tauri_plugin_dialog::DialogExt;
         match check_update_inner(&handle).await {
             Ok(Some(info)) => {
-                let _ = handle.emit("update:available", info);
+                let _ = open_update_window(handle.clone(), info);
             }
             Ok(None) => {
-                let _ = handle.emit("update:none", ());
+                let _ = handle
+                    .dialog()
+                    .message(format!(
+                        "已是最新版本（{}）",
+                        handle.package_info().version
+                    ))
+                    .show(|_| {});
             }
             Err(e) => {
-                let _ = handle.emit("update:error", e);
+                let _ = handle
+                    .dialog()
+                    .message(format!("检查更新失败：{e}"))
+                    .show(|_| {});
             }
         }
     });
@@ -856,7 +809,7 @@ fn copy_png_to_clipboard(_bytes: &[u8]) -> Result<(), String> {
 /// ------------------------------------------------------------ 自动更新
 
 /// 可用更新的信息
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct UpdateInfo {
     /// 新版本号
     version: String,
@@ -883,6 +836,46 @@ async fn check_update_inner(app: &AppHandle) -> Result<Option<UpdateInfo>, Strin
         current_version: u.current_version.clone(),
         body: u.body.clone(),
     }))
+}
+
+/// 打开独立的更新窗口（不打扰设置窗口）
+#[tauri::command]
+fn open_update_window(app: AppHandle, info: UpdateInfo) -> Result<(), String> {
+    // 记下要展示的信息，窗口页面加载完成后自己来取
+    {
+        let state = app.state::<AppState>();
+        let mut guard = state.update_info.lock().unwrap();
+        *guard = Some(info);
+    }
+
+    if let Some(w) = app.get_webview_window(UPDATE_LABEL) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(
+        &app,
+        UPDATE_LABEL,
+        WebviewUrl::App("update.html".into()),
+    )
+    .title("Markr 更新")
+    .inner_size(440.0, 340.0)
+    .min_inner_size(400.0, 300.0)
+    .center()
+    .resizable(false)
+    .always_on_top(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// 取待展示的更新信息（更新窗口加载时调用）
+#[tauri::command]
+fn get_update_info(state: State<AppState>) -> Option<UpdateInfo> {
+    state.update_info.lock().unwrap().clone()
 }
 
 /// 只下载更新包，不做安装。下载完成后等用户点「安装」再装。
@@ -974,15 +967,6 @@ fn setup_tray(app: &AppHandle) {
             }
         }
     };
-    let Some(fullscreen) = mk_item("fullscreen", "全屏标记") else {
-        return;
-    };
-    let Some(region) = mk_item("region", "区域标记") else {
-        return;
-    };
-    let Some(stop) = mk_item("stop", "结束标记") else {
-        return;
-    };
     let Some(update) = mk_item("update", "检查更新") else {
         return;
     };
@@ -1006,21 +990,8 @@ fn setup_tray(app: &AppHandle) {
             return;
         }
     };
-    // 空闲时的菜单：全屏标记 / 区域标记 ── 检查更新 / 关于 ── 设置… ── 退出
-    let menu = match Menu::with_items(
-        app,
-        &[
-            &fullscreen,
-            &region,
-            &sep,
-            &update,
-            &about,
-            &sep,
-            &settings,
-            &sep,
-            &quit,
-        ],
-    ) {
+    // 菜单：关于 / 检查更新 / 设置 ── 退出
+    let menu = match Menu::with_items(app, &[&about, &update, &settings, &sep, &quit]) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("创建托盘菜单失败: {e}");
@@ -1036,9 +1007,6 @@ fn setup_tray(app: &AppHandle) {
         .icon_as_template(false)
         .tooltip("markr · 屏幕标注工具")
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "fullscreen" => show_overlay(app),
-            "region" => start_region_mode(app),
-            "stop" => hide_overlay(app),
             "update" => check_for_updates(app),
             "about" => show_settings_view(app, "about"),
             "settings" => show_settings(app),
@@ -1065,39 +1033,7 @@ fn setup_tray(app: &AppHandle) {
     // 记下菜单条目，进入 / 退出标注时用来切换菜单内容
     let state = app.state::<AppState>();
     let mut guard = state.tray.lock().unwrap();
-    *guard = Some(TrayItems {
-        menu,
-        fullscreen,
-        region,
-        stop,
-    });
-}
-
-/// 按当前标注状态刷新托盘菜单。
-/// 空闲：全屏标记 / 区域标记；标注中：只留「结束标记」。
-fn update_tray_menu(app: &AppHandle, annotating: bool) {
-    let state = app.state::<AppState>();
-    let guard = state.tray.lock().unwrap();
-    let Some(items) = guard.as_ref() else { return };
-
-    if annotating {
-        // 隐藏「全屏标记 / 区域标记」，换成「结束标记」
-        report_menu_err(items.menu.insert(&items.stop, 0), "插入结束标记");
-        report_menu_err(items.menu.remove(&items.fullscreen), "移除全屏标记");
-        report_menu_err(items.menu.remove(&items.region), "移除区域标记");
-    } else {
-        // 恢复「全屏标记 / 区域标记」，去掉「结束标记」
-        report_menu_err(items.menu.insert(&items.fullscreen, 0), "插入全屏标记");
-        report_menu_err(items.menu.insert(&items.region, 1), "插入区域标记");
-        report_menu_err(items.menu.remove(&items.stop), "移除结束标记");
-    }
-}
-
-/// 托盘菜单动态增删失败时打印日志，方便排查
-fn report_menu_err(res: tauri::Result<()>, what: &str) {
-    if let Err(e) = res {
-        eprintln!("更新托盘菜单失败（{what}）: {e}");
-    }
+    *guard = Some(TrayItems { menu });
 }
 
 /// 菜单栏图标：彩色画笔（编译进二进制，不依赖外部文件）
@@ -1163,8 +1099,6 @@ pub fn run() {
 
                     if name == "toggle" {
                         toggle_overlay(app);
-                    } else if name == "region" {
-                        toggle_region(app);
                     }
                 })
                 .build(),
@@ -1215,6 +1149,7 @@ pub fn run() {
                 region_active: AtomicBool::new(false),
                 tray: Mutex::new(None),
                 pending_update: Mutex::new(None),
+                update_info: Mutex::new(None),
             });
 
             // 注册全局快捷键（setup 钩子里 state 才可用）
@@ -1313,6 +1248,8 @@ pub fn run() {
             check_update,
             download_update,
             install_update,
+            open_update_window,
+            get_update_info,
             save_image,
             copy_image,
             capture_screen,

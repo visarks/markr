@@ -59,8 +59,8 @@ const HANDLE_CURSOR: Record<Handle, string> = {
 type DragState =
   | null
   | { kind: "draw"; el: MarkEl }
-  | { kind: "region"; x0: number; y0: number }
   /** 拖动区域边框：移动区域 */
+  | { kind: "pick"; x0: number; y0: number }
   | { kind: "region-move"; ox: number; oy: number; box: Rect }
   /** 拖动区域手柄：调整区域大小 */
   | { kind: "region-resize"; handle: Handle; box: Rect }
@@ -104,6 +104,8 @@ export interface EngineHooks {
   onSelect?: (el: MarkEl | null, count: number) => void;
   /** 区域标记状态变化 */
   onRegionChange?: (state: RegionState) => void;
+  /** 是否进入 / 退出「选择标注范围」阶段 */
+  onPickingChange?: (picking: boolean) => void;
 }
 
 /** 区域标记状态 */
@@ -142,6 +144,7 @@ export class Engine {
   private laserLayer: SVGGElement;
   private selectionLayer: SVGGElement;
   private regionLayer: SVGGElement;
+  private pickLayer: SVGGElement;
 
   els: MarkEl[] = [];
   mode: Mode = "draw";
@@ -176,12 +179,12 @@ export class Engine {
   boardColor = "#ffffff";
   /** 区域标记：已选中的区域（null 表示当前是整屏标注） */
   region: Rect | null = null;
-  /** 区域标记：是否处于「拖拽选取区域」阶段 */
-  regionPicking = false;
-  /** 区域标记：拖拽过程中的临时区域 */
-  private regionDraft: Rect | null = null;
-  /** 区域标记：重新选取区域时暂存的旧区域，取消选取后恢复 */
-  private regionBackup: Rect | null = null;
+  /** 是否处于「选择标注范围」阶段（单击=全屏标注，拖拽=区域标注） */
+  picking = false;
+  /** 选择范围时拖拽出来的矩形 */
+  private pickDraft: Rect | null = null;
+  /** 选择范围时鼠标所在位置（用来画十字准星） */
+  private pickMouse: Pt | null = null;
   private editor: HTMLTextAreaElement | null = null;
   private editing: {
     el: MarkEl;
@@ -214,6 +217,9 @@ export class Engine {
     // 区域遮罩压在标注之上，但要在选中框之下，手柄才不会被盖住
     this.regionLayer = svg("g", { class: "mk-region" });
     this.svg.insertBefore(this.regionLayer, this.selectionLayer);
+    // 选择标注范围的提示层（整屏矩形框 + 拖拽预览）
+    this.pickLayer = svg("g", { class: "mk-pick" });
+    this.svg.insertBefore(this.pickLayer, this.regionLayer);
     root.appendChild(this.svg);
 
     const c = document.createElement("canvas");
@@ -314,67 +320,23 @@ export class Engine {
 
   /** 当前是否处于区域标记状态（正在选取区域，或已经有区域） */
   get regionActive(): boolean {
-    return this.regionPicking || this.region !== null;
+    return this.region !== null;
   }
 
   /** 区域标记状态（供外部同步界面用） */
   regionState(): RegionState {
-    return { picking: this.regionPicking, region: this.region };
-  }
-
-  /**
-   * 开始 / 结束区域标记。
-   * 已经有区域时再次调用会重新进入「选取区域」阶段。
-   */
-  toggleRegion() {
-    if (this.regionPicking) {
-      this.cancelRegion();
-    } else {
-      this.startRegion();
-    }
-  }
-
-  /** 进入「选取区域」阶段：用户拖拽出要标注的区域 */
-  startRegion() {
-    // 选取区域必须在标记模式下进行
-    if (this.mode !== "draw") this.setMode("draw");
-    // 重新选取时把旧区域暂存起来，取消选取后还能恢复
-    if (this.region) this.regionBackup = this.region;
-    this.region = null;
-    this.regionPicking = true;
-    this.regionDraft = null;
-    this.renderRegion();
-    this.hooks.onRegionChange?.(this.regionState());
-  }
-
-  /** 取消正在进行的区域选取 */
-  cancelRegion() {
-    this.regionPicking = false;
-    this.regionDraft = null;
-    // 取消选取：恢复之前暂存的区域
-    if (this.regionBackup) {
-      this.region = this.regionBackup;
-      this.regionBackup = null;
-    }
-    this.renderRegion();
-    this.hooks.onRegionChange?.(this.regionState());
+    return { picking: false, region: this.region };
   }
 
   /** 重置区域标记状态（不触发回调，用于打开标注层时清场） */
   resetRegion() {
-    this.regionPicking = false;
-    this.regionDraft = null;
     this.region = null;
-    this.regionBackup = null;
     this.renderRegion();
   }
 
   /** 结束区域标记：解除区域限制，回到整屏标注（区域内已有的标注保留） */
   endRegion() {
-    this.regionPicking = false;
-    this.regionDraft = null;
     this.region = null;
-    this.regionBackup = null;
     this.renderRegion();
     this.hooks.onRegionChange?.(this.regionState());
   }
@@ -432,6 +394,85 @@ export class Engine {
     }
   }
 
+  /**
+   * 进入「选择标注范围」阶段。
+   * 单击 = 全屏标注，拖拽 = 区域标注。
+   */
+  startPicking() {
+    this.picking = true;
+    this.pickDraft = null;
+    this.region = null;
+    this.renderPicking();
+    this.renderRegion();
+    this.hooks.onPickingChange?.(true);
+  }
+
+  /** 退出「选择标注范围」阶段 */
+  stopPicking() {
+    this.picking = false;
+    this.pickDraft = null;
+    this.renderPicking();
+    this.hooks.onPickingChange?.(false);
+  }
+
+  /** 绘制选择范围的提示层：整屏矩形框 + 拖拽中的预览框 */
+  private renderPicking() {
+    this.pickLayer.replaceChildren();
+    if (!this.picking) return;
+
+    const W = this.svg.clientWidth || window.innerWidth;
+    const H = this.svg.clientHeight || window.innerHeight;
+
+    // 整屏的矩形框，提示「现在可以选范围」
+    this.pickLayer.appendChild(
+      svg("rect", {
+        x: 1,
+        y: 1,
+        width: Math.max(0, W - 2),
+        height: Math.max(0, H - 2),
+        class: "mk-pick-frame",
+      }),
+    );
+
+    // 鼠标位置的十字准星
+    const m = this.pickMouse;
+    if (m) {
+      const len = 14;
+      this.pickLayer.appendChild(
+        svg("line", {
+          x1: m.x - len,
+          y1: m.y,
+          x2: m.x + len,
+          y2: m.y,
+          class: "mk-pick-cross",
+        }),
+      );
+      this.pickLayer.appendChild(
+        svg("line", {
+          x1: m.x,
+          y1: m.y - len,
+          x2: m.x,
+          y2: m.y + len,
+          class: "mk-pick-cross",
+        }),
+      );
+    }
+
+    // 拖拽中的选区
+    const d = this.pickDraft;
+    if (d) {
+      this.pickLayer.appendChild(
+        svg("rect", {
+          x: d.x,
+          y: d.y,
+          width: d.w,
+          height: d.h,
+          class: "mk-pick-sel",
+        }),
+      );
+    }
+  }
+
   /** 绘制区域遮罩与边框 */
   private renderRegion() {
     this.regionLayer.replaceChildren();
@@ -441,9 +482,8 @@ export class Engine {
     const H = this.svg.clientHeight || window.innerHeight;
 
     // 正在拖拽时只显示虚线预览，选定之后才把区域外压暗
-    const draft = this.regionDraft;
     const active = this.region;
-    const box = active ?? draft;
+    const box = active;
     if (!box) return;
 
     if (active) {
@@ -1246,11 +1286,11 @@ export class Engine {
       /* 某些环境下无法捕获指针，忽略 */
     }
 
-    // 区域标记：拖拽出要标注的区域
-    if (this.regionPicking) {
-      this.drag = { kind: "region", x0: pt.x, y0: pt.y };
-      this.regionDraft = { x: pt.x, y: pt.y, w: 0, h: 0 };
-      this.renderRegion();
+    // 选择标注范围：按下后拖拽就是选一块区域，单击就是全屏
+    if (this.picking) {
+      this.drag = { kind: "pick", x0: pt.x, y0: pt.y };
+      this.pickDraft = null;
+      this.renderPicking();
       return;
     }
 
@@ -1436,18 +1476,24 @@ export class Engine {
     let pt = this.localPoint(e);
     const d = this.drag;
     if (!d) {
+      if (this.picking) {
+        // 选择范围阶段：跟踪鼠标位置，画十字准星
+        this.pickMouse = pt;
+        this.renderPicking();
+        return;
+      }
       this.updateHoverCursor(pt, e.altKey);
       return;
     }
 
-    if (d.kind === "region") {
-      this.regionDraft = {
+    if (d.kind === "pick") {
+      this.pickDraft = {
         x: Math.min(d.x0, pt.x),
         y: Math.min(d.y0, pt.y),
         w: Math.abs(pt.x - d.x0),
         h: Math.abs(pt.y - d.y0),
       };
-      this.renderRegion();
+      this.renderPicking();
       return;
     }
 
@@ -1579,19 +1625,17 @@ export class Engine {
       /* ignore */
     }
     if (!d) return;
-    if (d.kind === "region") {
-      const r = this.regionDraft;
-      this.regionDraft = null;
-      this.regionPicking = false;
-      // 拖得太小视为误操作，取消选取
-      if (r && r.w >= 8 && r.h >= 8) {
+    if (d.kind === "pick") {
+      // 拖出一块区域 → 区域标注；只是点了一下 → 全屏标注
+      const r = this.pickDraft;
+      this.pickDraft = null;
+      this.picking = false;
+      this.renderPicking();
+      if (r && (r.w >= 8 || r.h >= 8)) {
         this.region = r;
-        this.regionBackup = null;
-        this.renderRegion();
-        this.hooks.onRegionChange?.(this.regionState());
-      } else {
-        this.cancelRegion();
       }
+      this.renderRegion();
+      this.hooks.onPickingChange?.(false);
       return;
     }
     if (d.kind === "marquee") {
@@ -2348,11 +2392,13 @@ export class Engine {
       switch (e.key) {
         case "Escape":
           e.preventDefault();
-          // 区域标记优先退出：取消选取 → 结束区域标注 → 才关闭标注层
-          if (this.regionPicking) {
-            this.cancelRegion();
+          // 选择范围阶段：取消这次标注
+          if (this.picking) {
+            this.stopPicking();
+            void invoke("close_overlay");
             return;
           }
+          // 区域标注中：先退出区域限制
           if (this.region) {
             this.endRegion();
             return;

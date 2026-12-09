@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/update.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Markr 更新</title>
+    <script type="module" src="/src/update.ts" defer></script>
+  </head>
+  <body>
+    <div class="upd">
+      <header class="upd-head">
+        <img class="upd-logo" src="/src/assets/logo.png" alt="Markr" />
+        <div>
+          <div class="upd-title" id="upd-title">检查更新</div>
+          <div class="upd-sub" id="upd-version"></div>
+        </div>
+      </header>
+
+      <pre class="upd-notes" id="upd-notes" hidden></pre>
+
+      <div class="upd-progress" id="upd-progress" hidden>
+        <div class="upd-bar"><div class="upd-bar-fill" id="upd-bar-fill"></div></div>
+        <span class="upd-progress-text" id="upd-progress-text">准备下载…</span>
+      </div>
+
+      <footer class="upd-actions">
+        <button class="upd-btn upd-btn-ghost" id="upd-secondary">稍后</button>
+        <button class="upd-btn upd-btn-accent" id="upd-download">下载更新</button>
+        <button class="upd-btn upd-btn-accent" id="upd-install" hidden>安装并重启</button>
+      </footer>
+    </div>
+  </body>
+</html>

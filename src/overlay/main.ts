@@ -17,7 +17,7 @@ const HINTS: Record<Mode, string> = {
 };
 
 /** 区域标记相关提示 */
-const HINT_PICK_REGION = "区域标记：拖拽鼠标选取一块区域，只在这块区域内标注 · Esc 取消";
+const HINT_PICKING = "选择标注范围：单击 = 全屏标记 · 拖拽 = 区域标记 · Esc 取消";
 const HINT_REGION_ON =
   "区域标记：只在选中的区域内标注 · 拖动边框移动区域 · 拖动边角调整大小 · Esc 退出区域标记 · ⌘C 复制 · ⌘S 保存";
 
@@ -153,11 +153,11 @@ const engine = new Engine(root, {
   },
   onModeChange: (mode) => {
     toolbar.syncMode(mode);
-    // 区域标记进行中时保留区域提示
-    if (engine.regionActive) {
-      toolbar.setHint(
-        engine.regionPicking ? HINT_PICK_REGION : HINT_REGION_ON,
-      );
+    // 区域标记 / 选择范围中时保留对应提示
+    if (engine.picking) {
+      toolbar.setHint(HINT_PICKING);
+    } else if (engine.regionActive) {
+      toolbar.setHint(HINT_REGION_ON);
     } else {
       toolbar.setHint(HINTS[mode] ?? HINTS.draw);
     }
@@ -167,11 +167,12 @@ const engine = new Engine(root, {
   onSelect: (el, count) => toolbar.syncSelection(el, count),
   onChange: () => toolbar.syncHistory(),
   onRegionChange: (state) => {
-    updateHint(state.picking ? HINT_PICK_REGION : state.region ? HINT_REGION_ON : undefined);
-    // 区域标记状态同步给后端，托盘菜单 / 快捷键才知道是「开始」还是「结束」
-    void invoke("set_region_active", {
-      active: state.picking || !!state.region,
-    }).catch(() => undefined);
+    updateHint(state.region ? HINT_REGION_ON : undefined);
+  },
+  onPickingChange: (picking) => {
+    // 选择范围阶段先把工具栏藏起来，避免误点
+    toolbar.el.style.display = picking ? "none" : "";
+    toolbar.setHint(picking ? HINT_PICKING : HINTS[engine.mode] ?? HINTS.draw);
   },
 });
 
@@ -191,15 +192,6 @@ void listen<string>("mode:changed", (e) => {
   engine.setMode(e.payload as Mode);
 });
 
-// 后端广播：开始 / 结束区域标记
-void listen("region:start", () => {
-  engine.startRegion();
-});
-
-void listen("region:end", () => {
-  engine.endRegion();
-});
-
 // 后端广播设置变化（主窗口修改时同步过来）
 void listen("settings:changed", () => {
   void toolbar.loadSettings();
@@ -210,12 +202,14 @@ void loadExtraSettings();
 void listen("overlay:open", () => {
   engine.clear();
   engine.resetRegion();
+  // 每次开始标注都先选择范围：单击 = 全屏标记，拖拽 = 区域标记
+  engine.startPicking();
   engine.setBoard(false, boardColor);
   toolbar.syncBoard(false);
   engine.select(null);
   engine.setMode("draw");
   toolbar.syncMode("draw");
-  toolbar.setHint(HINTS.draw);
+  toolbar.setHint(HINT_PICKING);
   void toolbar.loadSettings();
 void loadExtraSettings();
   // 覆盖层窗口刚被重新定位 / 缩放，工具栏矩形可能已经变了，必须重新上报

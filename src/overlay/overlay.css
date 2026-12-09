@@ -395,6 +395,34 @@ body {
   pointer-events: all;
 }
 
+/* ------------------------------------------------------------ 选择范围 */
+
+.mk-pick {
+  pointer-events: none;
+}
+
+/* 整屏的矩形框，提示当前可以选范围 */
+.mk-pick-frame {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.32);
+  stroke-width: 2;
+  stroke-dasharray: 12 10;
+}
+
+/* 鼠标位置的十字准星 */
+.mk-pick-cross {
+  stroke: #0a84ff;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+/* 拖拽中的选区 */
+.mk-pick-sel {
+  fill: rgba(10, 132, 255, 0.16);
+  stroke: #0a84ff;
+  stroke-width: 2;
+}
+
 /* ------------------------------------------------------------ 区域标记 */
 
 .mk-region {
