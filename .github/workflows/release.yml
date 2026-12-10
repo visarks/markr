@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: 检查 GITHUB_TOKEN 权限
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           curl -sS \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
@@ -35,14 +37,21 @@ jobs:
       - name: 创建草稿 Release
         shell: bash
         env:
+          # GITHUB_TOKEN 不会自动注入到 run 步骤，必须显式传入
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           # 查找是否已有同 tag 的草稿（与 tauri-action 的查找方式一致）
-          found="$(curl -sS \
+          code="$(curl -sS -o /tmp/list.json -w '%{http_code}' \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            | jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag and .draft == true)] | length')"
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          if [ "$code" != "200" ]; then
+            echo "::error::列出 Release 失败 HTTP $code"
+            cat /tmp/list.json
+            exit 1
+          fi
+          found="$(jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag and .draft == true)] | length' /tmp/list.json)"
           if [ "$found" != "0" ]; then
             echo "草稿 Release $TAG 已存在，直接复用"
             exit 0
@@ -181,6 +190,7 @@ jobs:
       - name: 校验自动更新清单
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           # 校验只做提示，绝不阻断发布
@@ -217,6 +227,7 @@ jobs:
       - name: 把草稿正式发布
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           for i in {1..10}; do
