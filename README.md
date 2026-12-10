@@ -178,7 +178,7 @@ npx tauri signer generate -w ~/.tauri/markr.key -p ""
 | --- | --- | --- |
 | `.github/workflows/release.yml` | 推送 `v*` tag / 手动触发 | 矩阵构建 macOS(Apple Silicon / Intel)、Windows x64、Linux x64，签名后创建 Release 与 `latest.json`，全部平台构建完成后统一发布 |
 | `.github/workflows/ci.yml` | 推送 / 提交 PR 到 `main` | 前端类型检查、前端构建、Rust `cargo check` |
-| `.github/actions/install-deps` | 被上面两个工作流复用 | 安装前端依赖：强制 IPv4 优先，npm ci → npm install(镜像源) → pnpm 三重兜底，避免 runner 拉包卡死 |
+| `.github/actions/install-deps` | 被上面两个工作流复用 | 安装前端依赖：先探测各源连通性再选源，npm ci → npm install(镜像源) → pnpm 三重兜底；每级独立超时，超时后先 SIGTERM 再 SIGKILL 强制收尾，避免单个 npm 调用挂死拖垮整条流水线 |
 
 > **平台差异**：「复制 / 保存」时用屏幕截图作为背景，目前只有 macOS 实现了
 > （`screencapture` + `NSWindow.sharingType` 排除标注层）。
