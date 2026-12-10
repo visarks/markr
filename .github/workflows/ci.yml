@@ -11,10 +11,11 @@ jobs:
   check:
     name: 类型检查与构建
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -23,6 +24,7 @@ jobs:
 
       - name: 安装前端依赖
         uses: ./.github/actions/install-deps
+        timeout-minutes: 35
 
       - name: 前端类型检查
         run: npx tsc --noEmit

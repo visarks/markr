@@ -19,6 +19,7 @@ jobs:
   release:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -41,9 +42,9 @@ jobs:
             args: --target x86_64-unknown-linux-gnu
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -65,6 +66,7 @@ jobs:
 
       - name: 安装前端依赖
         uses: ./.github/actions/install-deps
+        timeout-minutes: 35
 
       - name: 构建并发布
         uses: tauri-apps/tauri-action@v1
