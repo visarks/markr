@@ -629,16 +629,28 @@ fn save_image(
 #[tauri::command]
 fn copy_image(app: AppHandle, data: String) -> Result<(), String> {
     let bytes = base64_decode(&data).map_err(|e| format!("图片数据解码失败: {e}"))?;
-    if objc2::MainThreadMarker::new().is_some() {
-        return copy_png_to_clipboard(&bytes);
+
+    // macOS 通过 NSPasteboard 写入，且必须在主线程执行
+    #[cfg(target_os = "macos")]
+    {
+        if objc2::MainThreadMarker::new().is_some() {
+            return copy_png_to_clipboard(&bytes);
+        }
+        // 不在主线程时切过去执行
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(copy_png_to_clipboard(&bytes));
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
     }
-    // 不在主线程时切过去执行
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(copy_png_to_clipboard(&bytes));
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
+
+    // 其它系统尚未实现图片写入剪贴板
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, bytes);
+        copy_png_to_clipboard(&[])
+    }
 }
 
 /// base64 编码
@@ -1330,6 +1342,9 @@ pub fn run() {
         .expect("构建 Tauri 应用失败");
 
     app.run(move |app, event| {
+        // RunEvent::Reopen 只在 macOS/iOS 上存在（点击 Dock 图标），
+        // 其它平台没有这个变体，必须按平台条件化，否则编译不过。
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let RunEvent::Reopen { .. } = event {
             // 点击 Dock 图标时打开设置窗口
             show_settings(app);
