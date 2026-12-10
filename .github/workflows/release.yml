@@ -115,14 +115,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: 安装 NuGet
-        if: matrix.os == 'windows-latest'
-        # Tauri v2 在 Windows 上构建时，webview2-com 需要 nuget 拉取 WebView2 SDK，
-        # 缺少 nuget 会导致 tauri build 失败
-        uses: taiki-e/install-action@v2
-        with:
-          tool: nuget
-
       - name: 安装 Linux 系统依赖
         if: matrix.os == 'ubuntu-22.04'
         run: |
@@ -162,20 +154,33 @@ jobs:
 
       - name: 构建自检（失败时输出错误摘要）
         shell: bash
+        timeout-minutes: 20
         run: |
           set +e
-          pnpm tauri build ${{ matrix.args }} > "$RUNNER_TEMP/build.log" 2>&1
+          # 与 tauri-action 的 npm 路径保持一致：npm exec tauri build -- <args>
+          npm exec tauri build -- ${{ matrix.args }} > "$RUNNER_TEMP/build.log" 2>&1
           rc=$?
           echo "构建退出码: $rc"
           if [ "$rc" != "0" ]; then
-            grep -iE "error(\[E[0-9]+\])?:|panicked at|error: could not|caused by:|not found" \
-              "$RUNNER_TEMP/build.log" | head -20 | while IFS= read -r line; do
+            grep -inE "error|panicked|cannot find|not found|failed" \
+              "$RUNNER_TEMP/build.log" | head -25 | while IFS= read -r line; do
               echo "::error file=build.log::${line:0:200}"
             done
             echo "--- 构建日志末尾 ---"
             tail -25 "$RUNNER_TEMP/build.log"
           fi
           exit 0
+
+      - name: 移除 pnpm-lock.yaml（让 tauri-action 走 npm 路径）
+        shell: bash
+        run: |
+          # pnpm 只是安装依赖的兜底方案。tauri-action 检测到 pnpm-lock.yaml
+          # 就会用 `pnpm tauri build <args>`，而它的 runner 只在 npm 路径上补
+          # `--` 分隔符，pnpm 路径下部分 pnpm 版本会把 --target 当成自身参数
+          # 解析，导致构建秒退（exit code 1）。删掉 lockfile 后 tauri-action
+          # 走 `npm exec tauri build -- <args>`，参数分隔正确。
+          rm -f pnpm-lock.yaml
+          ls pnpm-lock.yaml 2>/dev/null && echo "::warning::pnpm-lock.yaml 未删除" || echo "已移除 pnpm-lock.yaml"
 
       - name: 错开上传（避免 latest.json 并发覆盖）
         shell: bash
