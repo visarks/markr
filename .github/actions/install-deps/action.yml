@@ -89,12 +89,14 @@ runs:
       continue-on-error: true
       shell: bash
       run: |
+        # --maxsockets 3：npm 默认 15 个并发 socket，runner 上连接数受限，
+        # 并发拉包时请求容易集体卡死，限制并发后重试才有意义。
         # 官方源探测失败时直接切镜像源，不浪费 10 分钟去等一次注定失败的连接
         if [ "${NPM_OFFICIAL_OK:-1}" != "1" ]; then
           echo "改用镜像源 registry.npmmirror.com 执行 npm ci"
           npm config set registry https://registry.npmmirror.com
         fi
-        "$RUNNER_TEMP/with-timeout.sh" 420 npm ci --no-audit --no-fund --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 420 npm ci --no-audit --no-fund --prefer-offline --maxsockets 3
 
     - name: 安装依赖（npm install · 兜底）
       id: npm_install
@@ -104,7 +106,7 @@ runs:
       run: |
         npm config set registry https://registry.npmmirror.com
         npm cache clean --force || true
-        "$RUNNER_TEMP/with-timeout.sh" 240 npm install --no-audit --no-fund --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 180 npm install --no-audit --no-fund --prefer-offline --maxsockets 3
 
     - name: 安装依赖（pnpm · 最后兜底）
       id: pnpm_install
