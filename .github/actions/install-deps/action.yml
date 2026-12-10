@@ -1,8 +1,8 @@
 name: 安装前端依赖
 description: |
   安装前端依赖（node_modules）。
-  runner 直连 npm 官方源经常长时间无响应（npm 的 "Exit handler never called!"），
-  这里做多重兜底：官方源 + 缓存 → 镜像源 → pnpm，任一步成功即可。
+  GitHub runner 直连 npm 官方源经常长时间无响应（npm 的 "Exit handler never called!"），
+  这里做多重兜底：按连通性探测结果选源 → 官方源/镜像源 → pnpm，任一步成功即可。
 
   注意：composite action 的 step 不允许写 timeout-minutes
   （写了会导致 action.yml 模板校验失败，步骤 0 秒直接退出），
@@ -16,12 +16,14 @@ runs:
       run: |
         # 部分 runner 的 IPv6 不通，npm 会一直卡在连接上，强制优先 IPv4
         echo "NODE_OPTIONS=--dns-result-order=ipv4first" >> "$GITHUB_ENV"
-        echo "NPM_CONFIG_FETCH_RETRIES=5" >> "$GITHUB_ENV"
-        echo "NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=20000" >> "$GITHUB_ENV"
-        echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000" >> "$GITHUB_ENV"
-        echo "NPM_CONFIG_FETCH_TIMEOUT=300000" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRIES=3" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=10000" >> "$GITHUB_ENV"
+        echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=60000" >> "$GITHUB_ENV"
+        # 单个请求最多等 1 分钟就放弃，不要让 npm 在一个包上耗掉半小时
+        echo "NPM_CONFIG_FETCH_TIMEOUT=60000" >> "$GITHUB_ENV"
 
         # 纯 bash 实现的超时执行器（macOS runner 没有 coreutils 的 timeout）
+        # 超时后先 SIGTERM，5 秒仍不退再 SIGKILL，避免 npm 赖着不走把步骤拖死。
         cat > "$RUNNER_TEMP/with-timeout.sh" <<'EOF'
         #!/usr/bin/env bash
         # 用法: with-timeout.sh <秒数> <命令...>
@@ -35,6 +37,8 @@ runs:
           sleep "$secs"
           touch "$marker"
           kill -TERM "$pid" 2>/dev/null || true
+          sleep 5
+          kill -KILL "$pid" 2>/dev/null || true
         ) >/dev/null 2>&1 &
         watchdog=$!
         wait "$pid" 2>/dev/null
@@ -54,36 +58,37 @@ runs:
     - name: 网络诊断
       shell: bash
       run: |
-        echo "node $(node -v) / npm $(npm -v)"
-        echo "-- DNS --"
-        node -e "require('dns').lookup('registry.npmjs.org',(e,a)=>{if(e){console.log('  解析失败: '+e.code)}else{console.log('  解析成功: '+a)}})" || true
-        echo "-- 连通性 --"
+        dns="$(node -e "require('dns').lookup('registry.npmjs.org',(e,a)=>console.log(e?('解析失败:'+e.code):a))" 2>/dev/null || echo "解析失败")"
         official="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://registry.npmjs.org/ || true)"
         mirror="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://registry.npmmirror.com/ || true)"
-        echo "  官方源 registry.npmjs.org   : ${official:-000}"
+        echo "node $(node -v) / npm $(npm -v)"
+        echo "  DNS   registry.npmjs.org -> ${dns}"
+        echo "  官方源 registry.npmjs.org    : ${official:-000}"
         echo "  镜像源 registry.npmmirror.com: ${mirror:-000}"
+
+        # 用 workflow command 输出，GitHub 会渲染成 annotation，便于事后排查
+        echo "::notice title=依赖安装诊断::node=$(node -v) npm=$(npm -v) DNS=${dns} 官方源=${official:-000} 镜像源=${mirror:-000}"
 
         if [ "${official:-000}" = "200" ]; then
           echo "NPM_OFFICIAL_OK=1" >> "$GITHUB_ENV"
         else
           echo "NPM_OFFICIAL_OK=0" >> "$GITHUB_ENV"
-          echo "::warning::官方源不可达，将缩短 npm ci 超时并回退到镜像源"
+          echo "::warning::官方源不可达，将直接改用镜像源安装"
         fi
 
-    - name: 安装依赖（npm ci · 官方源 + 缓存）
+    - name: 安装依赖（npm ci）
       id: npm_ci
       continue-on-error: true
       shell: bash
       run: |
-        # 官方源不通时把超时压到 60s：此时 npm ci 只能命中本地缓存，
-        # 很快就会失败并自动回退到镜像源，不至于白等十几分钟。
-        secs=600
+        # 官方源探测失败时直接切镜像源，不浪费 10 分钟去等一次注定失败的连接
         if [ "${NPM_OFFICIAL_OK:-1}" != "1" ]; then
-          secs=60
+          echo "改用镜像源 registry.npmmirror.com 执行 npm ci"
+          npm config set registry https://registry.npmmirror.com
         fi
-        "$RUNNER_TEMP/with-timeout.sh" "$secs" npm ci --no-audit --no-fund --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 420 npm ci --no-audit --no-fund --prefer-offline
 
-    - name: 安装依赖（npm install · 镜像源）
+    - name: 安装依赖（npm install · 兜底）
       id: npm_install
       if: steps.npm_ci.outcome == 'failure'
       continue-on-error: true
@@ -91,7 +96,7 @@ runs:
       run: |
         npm config set registry https://registry.npmmirror.com
         npm cache clean --force || true
-        "$RUNNER_TEMP/with-timeout.sh" 600 npm install --no-audit --no-fund --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 420 npm install --no-audit --no-fund --prefer-offline
 
     - name: 安装依赖（pnpm · 最后兜底）
       id: pnpm_install
@@ -100,7 +105,7 @@ runs:
       shell: bash
       run: |
         corepack enable pnpm >/dev/null 2>&1 || npm i -g pnpm >/dev/null 2>&1 || true
-        "$RUNNER_TEMP/with-timeout.sh" 600 pnpm install --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 420 pnpm install --prefer-offline
 
     - name: 校验 tauri CLI
       shell: bash
