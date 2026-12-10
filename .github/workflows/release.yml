@@ -68,6 +68,19 @@ jobs:
         uses: ./.github/actions/install-deps
         timeout-minutes: 35
 
+      - name: 配置 Rust 网络参数
+        run: |
+          echo "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse" >> "$GITHUB_ENV"
+          echo "CARGO_HTTP_TIMEOUT=60" >> "$GITHUB_ENV"
+          echo "CARGO_NET_RETRY=2" >> "$GITHUB_ENV"
+          # crates.io 索引不通时切国内 sparse 镜像，避免 500+ 个 crate 拉取时卡死
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://index.crates.io/config.json || true)"
+          echo "::notice title=Rust 依赖诊断::index.crates.io=${code:-000}"
+          if [ "${code:-000}" != "200" ]; then
+            echo "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://rsproxy.cn/index/" >> "$GITHUB_ENV"
+            echo "::warning::crates.io 索引不可达，改用 rsproxy 镜像"
+          fi
+
       - name: 构建并发布
         uses: tauri-apps/tauri-action@v1
         env:
