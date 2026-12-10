@@ -14,8 +14,13 @@ runs:
     - name: 准备网络参数与超时工具
       shell: bash
       run: |
-        # 部分 runner 的 IPv6 不通，npm 会一直卡在连接上，强制优先 IPv4
-        echo "NODE_OPTIONS=--dns-result-order=ipv4first" >> "$GITHUB_ENV"
+        # 部分 runner 的 IPv6 不通，npm 会一直卡在连接上，强制优先 IPv4。
+        # 注意：GitHub 出于安全考虑拒绝通过 GITHUB_ENV 写 NODE_OPTIONS
+        # （会报 "Can't store NODE_OPTIONS output parameter"），
+        # 所以改用 npm 官方的 node-options 配置，写入 ~/.npmrc 后对
+        # 本 job 内所有 npm 调用生效。
+        # 必须用 key=value 形式：npm config set node-options "值" 会静默失败
+        npm config set node-options=--dns-result-order=ipv4first
         echo "NPM_CONFIG_FETCH_RETRIES=3" >> "$GITHUB_ENV"
         echo "NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=10000" >> "$GITHUB_ENV"
         echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=60000" >> "$GITHUB_ENV"
@@ -96,7 +101,7 @@ runs:
       run: |
         npm config set registry https://registry.npmmirror.com
         npm cache clean --force || true
-        "$RUNNER_TEMP/with-timeout.sh" 420 npm install --no-audit --no-fund --prefer-offline
+        "$RUNNER_TEMP/with-timeout.sh" 240 npm install --no-audit --no-fund --prefer-offline
 
     - name: 安装依赖（pnpm · 最后兜底）
       id: pnpm_install
