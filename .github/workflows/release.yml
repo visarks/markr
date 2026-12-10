@@ -16,8 +16,31 @@ permissions:
   contents: write
 
 jobs:
+  # 先单独建好草稿 Release，让后面的矩阵 job 复用它。
+  # 否则 4 个平台会并发 createRelease 同一个 tag，只有第一个成功，
+  # 其余报 "Resource not accessible by integration"（v0.1.3 实测）。
+  prepare:
+    name: 准备草稿 Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 创建草稿 Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，直接复用"
+          else
+            gh release create "$TAG" \
+              --draft \
+              --title "Markr $TAG" \
+              --notes "查看完整更新说明：[CHANGELOG](https://github.com/visarks/markr/releases)"
+            echo "已创建草稿 Release $TAG"
+          fi
+
   release:
     name: ${{ matrix.name }}
+    needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -28,18 +51,22 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
+            uploadDelay: 0
           - name: macOS (Intel)
             os: macos-latest
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
+            uploadDelay: 60
           - name: Windows (x64)
             os: windows-latest
             target: x86_64-pc-windows-msvc
             args: --target x86_64-pc-windows-msvc
+            uploadDelay: 120
           - name: Linux (x64)
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu
+            uploadDelay: 180
 
     steps:
       - uses: actions/checkout@v5
@@ -59,7 +86,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             xdg-utils
@@ -81,6 +114,17 @@ jobs:
           if [ "${code:-000}" != "200" ]; then
             echo "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://rsproxy.cn/index/" >> "$GITHUB_ENV"
             echo "::warning::crates.io 索引不可达，改用 rsproxy 镜像"
+          fi
+
+      - name: 错开上传（避免 latest.json 并发覆盖）
+        shell: bash
+        run: |
+          # tauri-action 上传 latest.json 的逻辑是「读取已存在的 latest.json
+          # 再合并本平台条目后覆盖上传」，各平台必须错开执行才不会互相覆盖。
+          delay="${{ matrix.uploadDelay }}"
+          if [ "$delay" != "0" ]; then
+            echo "等待 ${delay}s，与其它平台错开上传 latest.json"
+            sleep "$delay"
           fi
 
       - name: 构建并发布
@@ -108,6 +152,32 @@ jobs:
     needs: release
     runs-on: ubuntu-latest
     steps:
+      - name: 校验自动更新清单
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          # 校验只做提示，绝不阻断发布
+          if gh release download "$TAG" --pattern latest.json --dir /tmp/rel >/dev/null 2>&1; then
+            node -e "
+              try {
+                const d = require('/tmp/rel/latest.json');
+                const keys = Object.keys(d.platforms || {});
+                console.log('latest.json 平台: ' + (keys.join(', ') || '(空)'));
+                const want = ['darwin-aarch64','darwin-x86_64','windows-x86_64','linux-x86_64'];
+                const missing = want.filter(k => !keys.includes(k));
+                if (missing.length) {
+                  console.log('::warning::latest.json 缺少平台: ' + missing.join(', '));
+                }
+              } catch (e) {
+                console.log('::warning::latest.json 解析失败: ' + e.message);
+              }
+            " || echo "::warning::校验 latest.json 时出错，忽略"
+          else
+            echo "::warning::未找到 latest.json，自动更新可能不可用"
+          fi
+
       - name: 把草稿正式发布
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
