@@ -21,6 +21,9 @@ runs:
         # 本 job 内所有 npm 调用生效。
         # 必须用 key=value 形式：npm config set node-options "值" 会静默失败
         npm config set node-options=--dns-result-order=ipv4first
+        # npm 的后台更新检查会留下挂起的请求，表现为 "Exit handler never
+        # called!" / 进程不退出，这里直接关掉
+        npm config set update-notifier=false
         echo "NPM_CONFIG_FETCH_RETRIES=3" >> "$GITHUB_ENV"
         echo "NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=10000" >> "$GITHUB_ENV"
         echo "NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=60000" >> "$GITHUB_ENV"

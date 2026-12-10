@@ -5,6 +5,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# pnpm 仅作为 CI 安装依赖的兜底方案，不纳入版本管理
+pnpm-lock.yaml
 lerna-debug.log*
 
 node_modules
