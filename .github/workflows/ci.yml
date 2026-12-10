@@ -27,6 +27,8 @@ jobs:
         timeout-minutes: 35
 
       - name: 配置 Rust 网络参数
+        # Windows runner 默认 shell 是 PowerShell，这里是 bash 语法，必须显式指定
+        shell: bash
         run: |
           echo "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse" >> "$GITHUB_ENV"
           echo "CARGO_HTTP_TIMEOUT=60" >> "$GITHUB_ENV"
