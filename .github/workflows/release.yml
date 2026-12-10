@@ -23,20 +23,46 @@ jobs:
     name: 准备草稿 Release
     runs-on: ubuntu-latest
     steps:
+      - name: 检查 GITHUB_TOKEN 权限
+        shell: bash
+        run: |
+          curl -sS \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY" \
+            | jq -c '{permissions, private}' || true
+
       - name: 创建草稿 Release
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，直接复用"
-          else
-            gh release create "$TAG" \
-              --draft \
-              --title "Markr $TAG" \
-              --notes "查看完整更新说明：[CHANGELOG](https://github.com/visarks/markr/releases)"
-            echo "已创建草稿 Release $TAG"
+          # 查找是否已有同 tag 的草稿（与 tauri-action 的查找方式一致）
+          found="$(curl -sS \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag and .draft == true)] | length')"
+          if [ "$found" != "0" ]; then
+            echo "草稿 Release $TAG 已存在，直接复用"
+            exit 0
           fi
+
+          code="$(curl -sS -o /tmp/rel.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases" \
+            -d "$(jq -nc --arg tag "$TAG" --arg name "Markr $TAG" \
+                  '{tag_name:$tag, name:$name, draft:true, prerelease:false,
+                    body:"查看完整更新说明：[CHANGELOG](https://github.com/visarks/markr/releases)"}')")"
+          echo "创建草稿 Release HTTP $code"
+          jq -c '{id, tag_name, draft, message}' /tmp/rel.json || cat /tmp/rel.json
+          if [ "$code" != "201" ]; then
+            echo "::error::创建草稿 Release 失败（HTTP $code）"
+            exit 1
+          fi
+          echo "已创建草稿 Release $TAG"
 
   release:
     name: ${{ matrix.name }}
@@ -153,43 +179,68 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 校验自动更新清单
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           # 校验只做提示，绝不阻断发布
-          if gh release download "$TAG" --pattern latest.json --dir /tmp/rel >/dev/null 2>&1; then
-            node -e "
-              try {
-                const d = require('/tmp/rel/latest.json');
-                const keys = Object.keys(d.platforms || {});
-                console.log('latest.json 平台: ' + (keys.join(', ') || '(空)'));
-                const want = ['darwin-aarch64','darwin-x86_64','windows-x86_64','linux-x86_64'];
-                const missing = want.filter(k => !keys.includes(k));
-                if (missing.length) {
-                  console.log('::warning::latest.json 缺少平台: ' + missing.join(', '));
-                }
-              } catch (e) {
-                console.log('::warning::latest.json 解析失败: ' + e.message);
-              }
-            " || echo "::warning::校验 latest.json 时出错，忽略"
-          else
+          rel="$(curl -sS \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -c --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | first')"
+          asset_id="$(echo "$rel" | jq -r '.assets[]? | select(.name == "latest.json") | .id' | head -1)"
+          if [ -z "$asset_id" ]; then
             echo "::warning::未找到 latest.json，自动更新可能不可用"
+            exit 0
           fi
+          curl -sS -L \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" \
+            -o /tmp/latest.json
+          node -e "
+            try {
+              const d = require('/tmp/latest.json');
+              const keys = Object.keys(d.platforms || {});
+              console.log('latest.json 平台: ' + (keys.join(', ') || '(空)'));
+              const want = ['darwin-aarch64','darwin-x86_64','windows-x86_64','linux-x86_64'];
+              const missing = want.filter(k => !keys.includes(k));
+              if (missing.length) {
+                console.log('::warning::latest.json 缺少平台: ' + missing.join(', '));
+              }
+            } catch (e) {
+              console.log('::warning::latest.json 解析失败: ' + e.message);
+            }
+          " || echo "::warning::校验 latest.json 时出错，忽略"
 
       - name: 把草稿正式发布
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           for i in {1..10}; do
-            if gh release edit "$TAG" --draft=false; then
-              echo "已发布 $TAG"
-              exit 0
+            rel_id="$(curl -sS \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              | jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | first | .id')"
+            if [ -n "$rel_id" ] && [ "$rel_id" != "null" ]; then
+              code="$(curl -sS -o /tmp/pub.json -w '%{http_code}' -X PATCH \
+                -H "Authorization: Bearer $GITHUB_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -H "Content-Type: application/json" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/$rel_id" \
+                -d '{"draft":false,"prerelease":false}')"
+              if [ "$code" = "200" ]; then
+                echo "已发布 $TAG"
+                exit 0
+              fi
+              echo "发布返回 HTTP $code，重试中…"
+              jq -c '{message}' /tmp/pub.json || true
+            else
+              echo "还没找到 $TAG 对应的 Release，重试中…"
             fi
-            echo "重试中…"
             sleep 6
           done
           echo "::error::发布 Release 失败"
